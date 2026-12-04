@@ -9,16 +9,19 @@ clips.py — Detección de los mejores momentos y corte de reels verticales.
 - Corte A PANTALLA COMPLETA 9:16 (v1.3): el reel LLENA el vertical
   como si se hubiera grabado en 9:16. Nada de «video dentro de un
   reel» con fondo difuminado (eliminado por petición de José).
-  Se usa recorte inteligente que SIGUE a la persona: OpenCV detecta
-  la cara principal (Haar), la ventana vertical 9:16 se centra en
-  ella con margen y su movimiento se suaviza entre muestras (sin
-  saltos). La ventana conserva la ALTURA COMPLETA del video
-  original, así que NUNCA se cortan caras ni cabezas por arriba o
-  por abajo; horizontalmente se centra en la cara con margen, y si
-  hay varias personas se sigue a la principal (la cara más grande).
-  Si no se detecta cara: cuerpo (upper-body), luego movimiento, y
-  por último el centro del encuadre. Si OpenCV no está disponible,
+- ENCUADRE FIJO (v2.2 — corrección de José): NADA de seguir la
+  cabeza con paneo poco a poco. Por cada clip se calcula UNA SOLA
+  posición de encuadre: el centro de la persona, tomado como la
+  MEDIANA de los centros de cara detectados en muestras del clip
+  (OpenCV Haar; respaldo: cuerpo, movimiento, y por último el
+  centro del cuadro). La ventana vertical 9:16 queda FIJA durante
+  todo el reel, sin movimiento. La ventana conserva la ALTURA
+  COMPLETA del video original, así que NUNCA se cortan caras ni
+  cabezas por arriba o por abajo. Si OpenCV no está disponible,
   se usa la ventana central (sigue siendo pantalla completa).
+- Multimarca (v2.2): el reel se corta UNA vez como máster limpio
+  (sin marca) y luego aplicar_marca() produce la versión de cada
+  medio con su logo/nombre encima, sin repetir el análisis.
 - Subtítulos quemados desde la transcripción del clip.
 - Salida: yuv420p, rango TV, +faststart (verificado con ffprobe).
 """
@@ -296,17 +299,29 @@ def _detectar_sujeto(cv2, cascadas, cuerpo_cascada, frame, prev_gray):
     return None, None, None
 
 
+def _mediana(valores):
+    ordenados = sorted(valores)
+    n = len(ordenados)
+    mitad = n // 2
+    if n % 2:
+        return ordenados[mitad]
+    return (ordenados[mitad - 1] + ordenados[mitad]) / 2.0
+
+
 def calcular_trayectoria(video, inicio, dur, log=None, cancel_event=None,
                          paso=0.5):
     """
-    Calcula la trayectoria de la ventana vertical 9:16 que LLENA la
-    pantalla siguiendo a la persona durante el clip.
+    ENCUADRE FIJO (v2.2): calcula UNA SOLA ventana vertical 9:16 para
+    todo el clip — el centro de la persona, como la MEDIANA de los
+    centros de cara detectados en muestras repartidas por el clip —
+    y la ventana NO se mueve durante el reel (sin paneo que siga la
+    cabeza; casi todos los sujetos de José van centrados).
 
-    Devuelve (segmentos, cw, ch, fuente) donde segmentos es una lista
-    de (t0, t1, x, y) con tiempos RELATIVOS al inicio del clip y la
-    esquina superior izquierda de la ventana en píxeles del original.
-    La ventana conserva la altura completa del video (ch == alto) en
-    videos horizontales: las cabezas nunca se cortan verticalmente.
+    Devuelve (segmentos, cw, ch, fuente) donde segmentos es UNA sola
+    tupla (0, dur, x, y) con la esquina superior izquierda de la
+    ventana en píxeles del original. La ventana conserva la altura
+    completa del video (ch == alto) en videos horizontales: las
+    cabezas nunca se cortan verticalmente.
     """
     w, h = _dimensiones(video)
     cw = int(h * 9 / 16)
@@ -373,61 +388,28 @@ def calcular_trayectoria(video, inicio, dur, log=None, cancel_event=None,
     cap.release()
     if not muestras:
         if log:
-            log("  Sin sujeto detectable: ventana central a pantalla "
-                "completa.")
+            log("  Sin sujeto detectable: ventana central FIJA a "
+                "pantalla completa.")
         return [(0.0, dur, x_centro, y_centro)], cw, ch, "centro"
 
-    # Rellenar huecos (antes de la 1ª detección y entre detecciones)
-    tiempos = [inicio + i * paso for i in range(int(dur / paso) + 1)]
-    serie = []
-    ultimo = None
-    j = 0
-    for tt in tiempos:
-        while j < len(muestras) and muestras[j][0] <= tt - inicio + 1e-6:
-            ultimo = muestras[j]
-            j += 1
-        if ultimo is None:
-            serie.append((tt - inicio, w / 2.0, h / 2.0))
-        else:
-            serie.append((tt - inicio, ultimo[1], ultimo[2]))
+    # UNA SOLA posición para todo el clip: la MEDIANA de los centros
+    # detectados (robusta frente a detecciones sueltas). Sin suavizado
+    # ni paneo: la ventana queda FIJA de principio a fin del reel.
+    cx_med = _mediana([m[1] for m in muestras])
+    cy_med = _mediana([m[2] for m in muestras])
     fuente = muestras[0][3]
-
-    # Suavizado: media exponencial + límite de velocidad (sin saltos)
-    suav = []
-    cx_s, cy_s = serie[0][1], serie[0][2]
-    max_paso = 0.10 * w * paso        # máx. 10% del ancho por segundo
-    for (tt, cx, cy) in serie:
-        cx_s += 0.35 * (cx - cx_s)
-        cy_s += 0.35 * (cy - cy_s)
-        if suav:
-            px, py = suav[-1][1], suav[-1][2]
-            cx_s = min(max(cx_s, px - max_paso), px + max_paso)
-            cy_s = min(max(cy_s, py - max_paso), py + max_paso)
-        suav.append((tt, cx_s, cy_s))
-
-    # Convertir a esquinas y comprimir en segmentos estables (±14 px)
-    segmentos = []
-    for (tt, cx, cy) in suav:
-        x = int(min(max(cx - cw / 2.0, 0), w - cw))
-        if ch < h:
-            # La cara queda al 35% desde arriba: margen sobre la cabeza
-            y = int(min(max(cy - ch * 0.35, 0), h - ch))
-        else:
-            y = 0
-        if segmentos and abs(x - segmentos[-1][2]) <= 14 and \
-                abs(y - segmentos[-1][3]) <= 14:
-            segmentos[-1] = (segmentos[-1][0], tt + paso, segmentos[-1][2],
-                             segmentos[-1][3])
-        else:
-            segmentos.append((tt, tt + paso, x, y))
-    if segmentos:
-        t0, _t1, x, y = segmentos[-1]
-        segmentos[-1] = (t0, dur, x, y)
+    x = int(min(max(cx_med - cw / 2.0, 0), w - cw))
+    if ch < h:
+        # La cara queda al 35% desde arriba: margen sobre la cabeza
+        y = int(min(max(cy_med - ch * 0.35, 0), h - ch))
+    else:
+        y = 0
     if log:
-        log(f"  Encuadre 9:16 a pantalla completa: sujeto por "
-            f"{fuente}, ventana {cw}x{ch}, {len(segmentos)} tramo(s) "
-            f"de seguimiento.")
-    return segmentos, cw, ch, fuente
+        log(f"  Encuadre 9:16 FIJO a pantalla completa: centro de la "
+            f"persona por {fuente} (mediana de {len(muestras)} "
+            f"muestra(s)), ventana {cw}x{ch} en x={x}, y={y}, "
+            f"sin movimiento durante el reel.")
+    return [(0.0, dur, x, y)], cw, ch, fuente
 
 
 # ------------------------------------------------------------------ marca
@@ -478,11 +460,13 @@ def _preparar_marca(medio, ruta_tmp_dir, log=None):
 def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
                 usar_nvenc=False, cancel_event=None, log=None, medio=None):
     """
-    Corta un reel vertical 1080x1920 A PANTALLA COMPLETA: recorte
-    inteligente 9:16 que sigue a la persona (sin fondo difuminado y
-    sin cortar cabezas: la ventana conserva la altura completa) y
+    Corta un reel vertical 1080x1920 A PANTALLA COMPLETA: encuadre
+    9:16 FIJO centrado en la persona (sin fondo difuminado, sin paneo
+    y sin cortar cabezas: la ventana conserva la altura completa) y
     subtítulos quemados. Si `medio` trae marca, la pone en la esquina
-    superior derecha (logo de la carpeta marcas o el nombre en texto).
+    superior derecha (logo de la carpeta marcas o el nombre en
+    texto); en el flujo multimarca se llama con medio=None para el
+    máster limpio y la marca se aplica después con aplicar_marca().
     Verifica el resultado con ffprobe.
     """
     inicio = ventana["start"]
@@ -562,7 +546,11 @@ def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
                        "-crf", "21"]),
                  cancel_event=cancel_event, log=log)
 
-    # Verificación (lección aprendida: pix_fmt y rango correctos)
+    return _verificar_reel(ruta_salida)
+
+
+def _verificar_reel(ruta_salida):
+    """Verificación con ffprobe (lección aprendida: pix_fmt y rango)."""
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0",
          "-show_entries", "stream=width,height,pix_fmt,color_range",
@@ -581,3 +569,63 @@ def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
             raise RuntimeError("color_range incorrecto (se esperaba tv): "
                                + out)
     return info
+
+
+def aplicar_marca(video_master, ruta_salida, medio, usar_nvenc=False,
+                  cancel_event=None, log=None):
+    """
+    MULTIMARCA (v2.2): produce la versión de UN medio a partir del
+    reel MÁSTER limpio (ya cortado, con subtítulos y encuadre fijo),
+    poniendo encima su logo (carpeta «marcas») o su nombre en texto,
+    en la esquina superior derecha. Es un re-encode rápido: no se
+    repite descarga, transcripción ni detección de momentos.
+    Si el medio es «Sin marca», la versión es una copia directa del
+    máster (sin re-encode). Verifica el resultado con ffprobe.
+    """
+    import shutil
+    import tempfile
+    if not medio or medio == "Sin marca":
+        shutil.copy2(video_master, ruta_salida)
+        return _verificar_reel(ruta_salida)
+    carpeta_tmp = tempfile.mkdtemp(prefix="reels-acn-marca-")
+    try:
+        ruta_marca = _preparar_marca(medio, carpeta_tmp, log=log)
+        if not ruta_marca:
+            shutil.copy2(video_master, ruta_salida)
+            return _verificar_reel(ruta_salida)
+        ancho_logo = int(ANCHO * 0.18)
+        filtro = (
+            "[1:v]scale=%d:-1,format=rgba,"
+            "colorchannelmixer=aa=0.85[marca];"
+            "[0:v][marca]overlay=W-w-24:24,format=yuv420p,"
+            "setparams=range=limited:colorspace=bt709:"
+            "color_primaries=bt709:color_trc=bt709[v]" % ancho_logo)
+
+        def _cmd(codec):
+            return (["ffmpeg", "-y", "-i", video_master,
+                     "-i", ruta_marca, "-filter_complex", filtro,
+                     "-map", "[v]", "-map", "0:a?"] + codec +
+                    ["-c:a", "copy", "-color_range", "tv",
+                     "-movflags", "+faststart", ruta_salida])
+
+        if usar_nvenc:
+            try:
+                ejecutar(_cmd(["-c:v", "h264_nvenc", "-preset", "p1",
+                               "-cq", "23"]),
+                         cancel_event=cancel_event, log=log)
+            except Cancelado:
+                raise
+            except RuntimeError:
+                if log:
+                    log("  NVENC falló al poner la marca; reintentando "
+                        "con libx264 (CPU)…")
+                ejecutar(_cmd(["-c:v", "libx264", "-preset", "veryfast",
+                               "-crf", "21"]),
+                         cancel_event=cancel_event, log=log)
+        else:
+            ejecutar(_cmd(["-c:v", "libx264", "-preset", "veryfast",
+                           "-crf", "21"]),
+                     cancel_event=cancel_event, log=log)
+        return _verificar_reel(ruta_salida)
+    finally:
+        shutil.rmtree(carpeta_tmp, ignore_errors=True)

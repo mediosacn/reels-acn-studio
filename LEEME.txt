@@ -1,7 +1,26 @@
 ============================================================
-  REELS ACN STUDIO — versión .exe único (v2.1)
+  REELS ACN STUDIO — versión .exe único (v2.2)
   Lee esto completo antes de usarla. Está en palabras simples.
 ============================================================
+
+NOVEDADES DE LA v2.2
+--------------------
+* NUNCA se borran reels viejos: cada vez que mandas a
+  hacer reels se crea una carpeta NUEVA con la fecha y
+  la HORA. La corrida anterior queda intacta.
+* MULTIMARCA: puedes marcar VARIOS medios a la vez y de
+  UN mismo video salen los reels para cada medio en una
+  sola corrida, sin repetir el proyecto marca por marca.
+* ENCUADRE FIJO: el reel ya no sigue la cabeza poco a
+  poco. Toma el centro de la persona y el encuadre queda
+  QUIETO durante todo el reel.
+* Puedes CAMBIAR la carpeta donde se guardan los reels
+  desde la propia página (campo «Carpeta donde se
+  guardan los reels» + botón «Usar esta carpeta»).
+* Puedes QUITAR de la lista los proyectos terminados
+  (botón «Quitar» en cada uno, o «Limpiar terminados»
+  para todos a la vez). Quitar de la lista NO borra los
+  reels guardados en el disco: solo limpia la lista.
 
 QUÉ ES ESTE ARCHIVO
 -------------------
@@ -27,7 +46,8 @@ CÓMO SE USA
    Puedes pegar varios: cada link es un proyecto.
 2. Elige cuántos clips quieres, la duración de cada clip
    (15, 30, 45, 59, 60 o 90 segundos, o tu número entre
-   5 y 90) y el MEDIO (la marca que llevarán los reels).
+   5 y 90) y LOS MEDIOS: marca con una palomita TODOS los
+   medios que quieras a la vez (uno, varios o todos).
 3. Pulsa «Agregar a la lista» y luego «HACER MIS REELS».
 4. La app trabaja los proyectos DE UNO EN UNO. En el
    registro de la página ves todo lo que va haciendo.
@@ -35,10 +55,11 @@ CÓMO SE USA
 
 La app SIEMPRE analiza el video completo para escoger los
 mejores momentos. Los reels salen en vertical a PANTALLA
-COMPLETA 9:16, siguiendo a la persona, con subtítulos,
-sin recortar caras ni cabezas. Por cada reel también te
-escribe el título, la descripción y los hashtags, con el
-hashtag del medio elegido en quinto lugar.
+COMPLETA 9:16, con el encuadre FIJO en el centro de la
+persona (ya no se mueve siguiendo la cabeza), con
+subtítulos, sin recortar caras ni cabezas. Por cada reel
+también te escribe el título, la descripción y los
+hashtags, con el hashtag de SU medio en quinto lugar.
 
 SI EL LINK ES UN LIVE (EN VIVO)
 -------------------------------
@@ -51,8 +72,43 @@ DÓNDE QUEDAN LOS REELS
 ----------------------
 En una carpeta llamada «SalidaReels» que se crea JUNTO
 AL .EXE (si el .exe está en el Escritorio, la carpeta
-queda en el Escritorio), ordenados por fecha y proyecto,
-con su textos.txt (título, descripción y hashtags).
+queda en el Escritorio). Adentro, CADA MEDIO TIENE SU
+PROPIA CARPETA, y dentro de ella una carpeta por corrida
+con el nombre del video + la fecha y la hora:
+
+  SalidaReels
+    @MediosACN
+      NombreDelVideo-2026-12-04-1930
+        reel-01.mp4
+        reel-02.mp4
+        textos.txt   (título, descripción y hashtags)
+        textos.json
+    Diario Libertad
+      NombreDelVideo-2026-12-04-1930
+        ...
+
+Si mandas a hacer el mismo video OTRA VEZ, se crea otra
+carpeta con la hora nueva: los reels anteriores NO se
+borran ni se pisan nunca.
+
+CAMBIAR LA CARPETA DE SALIDA
+----------------------------
+En la página de la app hay un campo «Carpeta donde se
+guardan los reels»: escribe o pega ahí la ruta de la
+carpeta que quieras (por ejemplo D:\Mis Reels) y pulsa
+«Usar esta carpeta». Si no existe, se crea sola. El
+cambio aplica a los proyectos que se procesen después,
+y el botón «Abrir carpeta de reels» abre la carpeta
+configurada en ese momento.
+
+LIMPIAR LA LISTA DE PROYECTOS
+-----------------------------
+Los proyectos que ya terminaron (o dieron error, o los
+detuviste) se pueden quitar de la lista con su botón
+«Quitar», o todos a la vez con «Limpiar terminados».
+Un proyecto que está trabajando o en cola NO se puede
+quitar. OJO: quitar de la lista NO borra los reels del
+disco; los archivos quedan donde están.
 
 LA PRIMERA VEZ QUE TRANSCRIBE
 -----------------------------
@@ -87,5 +143,5 @@ a punta, la velocidad con tu tarjeta NVIDIA y un live
 real. Eso solo se puede probar en tu máquina.
 
 ============================================================
-  Reels ACN Studio v2.1 — Hecho para Medios ACN
+  Reels ACN Studio v2.2 — Hecho para Medios ACN
 ============================================================

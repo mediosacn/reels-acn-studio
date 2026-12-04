@@ -7,10 +7,21 @@ VIDEO NORMAL (o live ya terminado):
   2. Transcribir todo el video (faster-whisper, español).
   3. Detectar los N mejores momentos de todo el video.
   4. Cortar los reels verticales 1080x1920 A PANTALLA COMPLETA 9:16
-     (recorte inteligente que sigue a la persona; ver clips.py) con
-     subtítulos quemados.
-  5. Generar textos.txt / textos.json (título, descripción, hashtags).
+     (encuadre FIJO centrado en la persona; ver clips.py) con
+     subtítulos quemados: UNA vez como máster limpio por clip.
+  5. MULTIMARCA (v2.2): de cada máster sale la versión de CADA medio
+     elegido (logo/nombre encima, re-encode rápido), cada una en su
+     carpeta SalidaReels/<MEDIO>/<proyecto-fecha-hora>/ con sus
+     textos.txt / textos.json (quinto hashtag = el de esa marca).
   6. Borrar el video original y los temporales.
+
+NUNCA SOBRESCRIBIR (v2.2 — bug corregido): cada corrida crea su
+propia carpeta de proyecto con fecha Y HORA (irrepetible), y si un
+archivo reel-XX.mp4 ya existiera en la carpeta destino, la
+numeración continúa desde el siguiente número libre en vez de
+pisarlo (antes la carpeta era solo por día y título y la
+numeración volvía a reel-01 en cada corrida: la segunda corrida
+borraba los reels de la primera).
 
 LIVE EN CURSO (v1.3 — corrección de José: NO esperar a que termine):
   1. Se graba la transmisión en TRAMOS de N minutos (defecto 5,
@@ -159,15 +170,105 @@ def _escribir_textos(carpeta_proyecto, titulo, url, resultados,
                    "reels": resultados}, f, ensure_ascii=False, indent=2)
 
 
-# --------------------------------------- núcleo: de un video a reels
-def _generar_reels(video, carpeta_proyecto, carpeta_tmp, n_clips,
-                   duracion_clip, modelo, resultados, cancel_event=None,
-                   log=None, progreso=None, etiqueta="", medio=None):
+# ------------------------------------------------------------ marcas
+def _normalizar_medios(medios, medio=None):
     """
-    Transcribe `video`, elige sus mejores momentos y corta los reels
-    dentro de carpeta_proyecto, CONTINUANDO la numeración según los
-    resultados ya acumulados (clave para el live en tramos).
-    Devuelve cuántos reels nuevos generó.
+    Devuelve la lista de medios de la corrida (multimarca v2.2):
+    sin duplicados, validada contra marcas.MEDIOS y con «Sin marca»
+    como valor por defecto. Acepta la lista `medios` o el `medio`
+    único de las versiones anteriores.
+    """
+    import marcas as marcas_mod
+    if medios:
+        lista = list(medios)
+    elif medio:
+        lista = [medio]
+    else:
+        lista = ["Sin marca"]
+    salida = []
+    for m in lista:
+        m = (str(m).strip() if m is not None else "") or "Sin marca"
+        if m not in marcas_mod.MEDIOS:
+            m = "Sin marca"
+        if m not in salida:
+            salida.append(m)
+    return salida or ["Sin marca"]
+
+
+def _nombre_carpeta_medio(medio):
+    """Nombre de la carpeta de un medio: legible (@MediosACN,
+    Diario Libertad…) y válido como carpeta en Windows y Linux."""
+    nombre = re.sub(r'[\\/:*?"<>|]', "-", medio or "Sin marca").strip()
+    return nombre or "Sin marca"
+
+
+def _carpeta_proyecto(carpeta_salida, titulo, medio=None, sello=None):
+    """
+    Carpeta de UNA corrida para UN medio (v2.2):
+        <salida>/<MEDIO>/<titulo>-<AAAA-MM-DD-HHMMSS>/
+    El sello lleva fecha Y HORA: cada corrida es irrepetible y
+    NUNCA pisa la carpeta de otra corrida del mismo video (esa era
+    la causa del bug de sobrescritura: antes la carpeta era solo
+    <fecha>/<titulo> y se reutilizaba todo el día). Si aun así la
+    carpeta existiera (dos corridas en el mismo segundo), se añade
+    sufijo -2, -3… hasta encontrar un nombre libre.
+    """
+    sello = sello or datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    base = os.path.join(carpeta_salida, _nombre_carpeta_medio(medio))
+    nombre = f"{_nombre_seguro(titulo)}-{sello}"
+    carpeta = os.path.join(base, nombre)
+    n = 2
+    while os.path.exists(carpeta):
+        carpeta = os.path.join(base, f"{nombre}-{n}")
+        n += 1
+    os.makedirs(carpeta)
+    return carpeta
+
+
+def _ruta_reel_libre(carpeta, numero):
+    """
+    Segunda defensa anti-sobrescritura: devuelve (numero, ruta) del
+    primer reel-<numero>.mp4 que NO exista ya en la carpeta,
+    avanzando la numeración si hace falta en vez de pisar un reel.
+    """
+    while True:
+        ruta = os.path.join(carpeta, f"reel-{numero:02d}.mp4")
+        if not os.path.exists(ruta):
+            return numero, ruta
+        numero += 1
+
+
+def _escribir_textos_todos(carpetas, resultados_por_medio, titulo, url,
+                           duracion_clip, nota=""):
+    """Escribe textos.txt/json en la carpeta de CADA medio."""
+    for medio, carpeta in carpetas.items():
+        _escribir_textos(carpeta, titulo, url,
+                         resultados_por_medio.get(medio, []),
+                         duracion_clip, nota=nota, medio=medio)
+
+
+def _total_reels(resultados_por_medio):
+    return sum(len(v) for v in resultados_por_medio.values())
+
+
+# --------------------------------------- núcleo: de un video a reels
+def _generar_reels(video, carpetas, carpeta_tmp, n_clips,
+                   duracion_clip, modelo, resultados_por_medio,
+                   cancel_event=None, log=None, progreso=None,
+                   etiqueta=""):
+    """
+    Transcribe `video` UNA vez, elige sus mejores momentos UNA vez y
+    genera los reels de TODOS los medios de `carpetas`
+    (dict medio -> carpeta de esa marca en esta corrida):
+    por cada momento corta un MÁSTER limpio (sin marca) y de él
+    produce la versión de cada medio con aplicar_marca() (re-encode
+    rápido; «Sin marca» es copia directa). Los resultados se
+    acumulan en resultados_por_medio (dict medio -> lista),
+    CONTINUANDO la numeración de cada medio según lo ya acumulado
+    y sin pisar nunca un archivo existente (clave para el live en
+    tramos y para la defensa anti-sobrescritura).
+    Devuelve cuántas versiones de reel nuevas generó (sumando
+    medios).
     """
     log = log or (lambda m: print(m))
     dur_total = clips_mod.duracion_video(video)
@@ -184,39 +285,46 @@ def _generar_reels(video, carpeta_proyecto, carpeta_tmp, n_clips,
     nvenc = clips_mod.hay_nvenc()
     log("Render: " + ("NVENC (tarjeta NVIDIA)" if nvenc
                       else "CPU (libx264)"))
+    carpeta_masters = os.path.join(carpeta_tmp, "masters")
+    os.makedirs(carpeta_masters, exist_ok=True)
     nuevos = 0
-    for momento in momentos:
+    for i_master, momento in enumerate(momentos, start=1):
         if cancel_event is not None and cancel_event.is_set():
             raise Cancelado("Cancelado por el usuario.")
-        numero = len(resultados) + 1
-        ruta_reel = os.path.join(carpeta_proyecto, f"reel-{numero:02d}.mp4")
-        ruta_ass = os.path.join(carpeta_tmp, f"clip-{numero:02d}.ass")
         segs_clip = [s for s in segmentos
                      if s["end"] > momento["start"]
                      and s["start"] < momento["end"]]
-        log(f"Cortando reel {numero} {etiqueta}"
-            f"({momento['start']:.0f}s–{momento['end']:.0f}s)…")
-        info_reel = clips_mod.cortar_reel(
-            video, momento, segs_clip, ruta_reel, ruta_ass,
+        log(f"Cortando máster {i_master} {etiqueta}"
+            f"({momento['start']:.0f}s–{momento['end']:.0f}s) "
+            f"para {len(carpetas)} marca(s)…")
+        ruta_master = os.path.join(carpeta_masters,
+                                   f"master-{i_master:02d}.mp4")
+        ruta_ass = os.path.join(carpeta_tmp,
+                                f"master-{i_master:02d}.ass")
+        clips_mod.cortar_reel(
+            video, momento, segs_clip, ruta_master, ruta_ass,
             usar_nvenc=nvenc, cancel_event=cancel_event, log=log,
-            medio=medio)
-        datos = textos_mod.generar_textos(momento["texto"], "", numero,
-                                          medio=medio)
-        resultados.append({
-            "numero": numero, "archivo": os.path.basename(ruta_reel),
-            "inicio_seg": momento["start"], "fin_seg": momento["end"],
-            "puntos": round(momento["puntos"], 2),
-            "verificacion": info_reel, **datos,
-        })
-        nuevos += 1
+            medio=None)
+        for medio, carpeta_proyecto in carpetas.items():
+            numero, ruta_reel = _ruta_reel_libre(
+                carpeta_proyecto,
+                len(resultados_por_medio[medio]) + 1)
+            info_reel = clips_mod.aplicar_marca(
+                ruta_master, ruta_reel, medio, usar_nvenc=nvenc,
+                cancel_event=cancel_event, log=log)
+            datos = textos_mod.generar_textos(momento["texto"], "",
+                                              numero, medio=medio)
+            resultados_por_medio[medio].append({
+                "numero": numero,
+                "archivo": os.path.basename(ruta_reel),
+                "medio": medio,
+                "inicio_seg": momento["start"],
+                "fin_seg": momento["end"],
+                "puntos": round(momento["puntos"], 2),
+                "verificacion": info_reel, **datos,
+            })
+            nuevos += 1
     return nuevos
-
-
-def _carpeta_proyecto(carpeta_salida, titulo):
-    hoy = datetime.date.today().isoformat()
-    carpeta = os.path.join(carpeta_salida, hoy, _nombre_seguro(titulo))
-    os.makedirs(carpeta, exist_ok=True)
-    return carpeta
 
 
 # ---------------------------------------------------- proyecto normal
@@ -224,11 +332,14 @@ def procesar_proyecto(url=None, archivo=None, n_clips=5, duracion_clip=59,
                       carpeta_salida=".", nombre_modelo=None,
                       minutos_tramo=MINUTOS_TRAMO_DEFECTO,
                       cancel_event=None, log=None, progreso=None,
-                      medio=None):
+                      medio=None, medios=None):
     """
     Procesa UN proyecto. Si el link es un LIVE en curso, lo delega a
     procesar_proyecto_live() (tramos, sin esperar al final del live).
-    Devuelve dict con la carpeta de salida y la lista de reels.
+    `medios` es la lista de marcas de la corrida (multimarca v2.2);
+    `medio` (uno solo) se sigue aceptando por compatibilidad.
+    Devuelve dict con «carpetas» (medio -> carpeta), «carpeta» (la
+    del primer medio, compatibilidad) y la lista total de reels.
     """
     log = log or (lambda m: print(m))
     progreso = progreso or (lambda f, m="": None)
@@ -236,6 +347,7 @@ def procesar_proyecto(url=None, archivo=None, n_clips=5, duracion_clip=59,
     n_clips = max(1, int(n_clips))
     modelo = (nombre_modelo or os.environ.get("REELS_MODELO_WHISPER")
               or "medium")
+    lista_medios = _normalizar_medios(medios, medio)
 
     if url and not archivo:
         info_previa = info_remota(url, log=log)
@@ -245,7 +357,7 @@ def procesar_proyecto(url=None, archivo=None, n_clips=5, duracion_clip=59,
                 duracion_clip=duracion_clip, carpeta_salida=carpeta_salida,
                 nombre_modelo=modelo, minutos_tramo=minutos_tramo,
                 cancel_event=cancel_event, log=log, progreso=progreso,
-                medio=medio)
+                medios=lista_medios)
 
     carpeta_tmp = tempfile.mkdtemp(prefix="reels-acn-")
     try:
@@ -265,26 +377,34 @@ def procesar_proyecto(url=None, archivo=None, n_clips=5, duracion_clip=59,
             titulo = info.get("title") or info.get("id") or "proyecto"
         dur_total = clips_mod.duracion_video(video)
         log(f"Video listo: {dur_total/60:.1f} min. Se analizará COMPLETO.")
+        if len(lista_medios) > 1:
+            log(f"Multimarca: saldrán reels para {len(lista_medios)} "
+                f"medios de una sola corrida: "
+                f"{', '.join(lista_medios)}.")
 
-        carpeta_proyecto = _carpeta_proyecto(carpeta_salida, titulo)
-        resultados = []
+        sello = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+        carpetas = {m: _carpeta_proyecto(carpeta_salida, titulo,
+                                         medio=m, sello=sello)
+                    for m in lista_medios}
+        resultados_por_medio = {m: [] for m in lista_medios}
         progreso(0.15, "Transcribiendo y cortando…")
-        _generar_reels(video, carpeta_proyecto, carpeta_tmp, n_clips,
-                       duracion_clip, modelo, resultados,
+        _generar_reels(video, carpetas, carpeta_tmp, n_clips,
+                       duracion_clip, modelo, resultados_por_medio,
                        cancel_event=cancel_event, log=log,
-                       progreso=lambda f, m: progreso(0.15 + 0.8 * f, m),
-                       medio=medio)
-        if not resultados:
+                       progreso=lambda f, m: progreso(0.15 + 0.8 * f, m))
+        todos = [r for m in lista_medios
+                 for r in resultados_por_medio[m]]
+        if not todos:
             raise RuntimeError("No se encontró ningún momento para cortar.")
-        _escribir_textos(carpeta_proyecto, titulo, url, resultados,
-                         duracion_clip,
-                         nota=f"Video completo analizado "
-                              f"({dur_total/60:.1f} min).",
-                         medio=medio)
+        _escribir_textos_todos(
+            carpetas, resultados_por_medio, titulo, url, duracion_clip,
+            nota=f"Video completo analizado ({dur_total/60:.1f} min).")
         progreso(1.0, "Proyecto terminado")
-        log(f"✅ Proyecto terminado: {len(resultados)} reels en "
-            f"{carpeta_proyecto}")
-        return {"carpeta": carpeta_proyecto, "reels": resultados,
+        log(f"✅ Proyecto terminado: {len(todos)} reels "
+            f"({len(lista_medios)} marca(s)) en "
+            f"{'; '.join(carpetas.values())}")
+        return {"carpeta": carpetas[lista_medios[0]],
+                "carpetas": carpetas, "reels": todos,
                 "titulo": titulo}
     finally:
         shutil.rmtree(carpeta_tmp, ignore_errors=True)
@@ -310,7 +430,8 @@ def procesar_proyecto_live(url, info=None, n_clips=5, duracion_clip=59,
                            carpeta_salida=".", nombre_modelo=None,
                            minutos_tramo=MINUTOS_TRAMO_DEFECTO,
                            cancel_event=None, log=None, progreso=None,
-                           archivo_simulado=None, medio=None):
+                           archivo_simulado=None, medio=None,
+                           medios=None):
     """
     LIVE EN TRAMOS: graba la transmisión en tramos de `minutos_tramo`
     minutos y procesa cada tramo en cuanto se completa, mientras la
@@ -328,11 +449,16 @@ def procesar_proyecto_live(url, info=None, n_clips=5, duracion_clip=59,
     clips_por_tramo = max(1, min(int(n_clips),
                                  int(seg_tramo // duracion_clip) or 1))
     titulo = (info or {}).get("title") or "live"
-    carpeta_proyecto = _carpeta_proyecto(carpeta_salida, titulo)
+    lista_medios = _normalizar_medios(medios, medio)
+    sello = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    carpetas = {m: _carpeta_proyecto(carpeta_salida, titulo, medio=m,
+                                     sello=sello)
+                for m in lista_medios}
+    carpeta_proyecto = carpetas[lista_medios[0]]  # compatibilidad
     carpeta_tmp = tempfile.mkdtemp(prefix="reels-acn-live-")
     carpeta_tramos = os.path.join(carpeta_tmp, "tramos")
     os.makedirs(carpeta_tramos, exist_ok=True)
-    resultados = []
+    resultados_por_medio = {m: [] for m in lista_medios}
     nota = (f"Live procesado en tramos de {minutos_tramo:g} min: "
             f"hasta {clips_por_tramo} clip(s) por tramo.")
     try:
@@ -398,12 +524,12 @@ def procesar_proyecto_live(url, info=None, n_clips=5, duracion_clip=59,
                     procesados.add(tramo)
                     n_tramo += 1
                     _procesar_tramo(
-                        tramo, n_tramo, carpeta_proyecto, carpeta_tmp,
+                        tramo, n_tramo, carpetas, carpeta_tmp,
                         clips_por_tramo, duracion_clip, modelo,
-                        resultados, cancel_event, log, medio=medio)
-                    _escribir_textos(carpeta_proyecto, titulo, url,
-                                     resultados, duracion_clip, nota=nota,
-                                     medio=medio)
+                        resultados_por_medio, cancel_event, log)
+                    _escribir_textos_todos(carpetas,
+                                           resultados_por_medio, titulo,
+                                           url, duracion_clip, nota=nota)
                 break
             tramos = _listar_tramos(carpeta_tramos)
             # Un tramo está completo si ya existe el siguiente, o si la
@@ -415,19 +541,20 @@ def procesar_proyecto_live(url, info=None, n_clips=5, duracion_clip=59,
                 procesados.add(tramo)
                 n_tramo += 1
                 nuevos = _procesar_tramo(
-                    tramo, n_tramo, carpeta_proyecto, carpeta_tmp,
-                    clips_por_tramo, duracion_clip, modelo, resultados,
-                    cancel_event, log, medio=medio)
-                _escribir_textos(carpeta_proyecto, titulo, url,
-                                 resultados, duracion_clip, nota=nota,
-                                 medio=medio)
+                    tramo, n_tramo, carpetas, carpeta_tmp,
+                    clips_por_tramo, duracion_clip, modelo,
+                    resultados_por_medio, cancel_event, log)
+                _escribir_textos_todos(carpetas, resultados_por_medio,
+                                       titulo, url, duracion_clip,
+                                       nota=nota)
                 if nuevos:
                     log(f"🟢 Tramo {n_tramo} listo: {nuevos} reel(es) "
-                        f"nuevo(s); ya van {len(resultados)} en "
+                        f"nuevo(s); ya van "
+                        f"{_total_reels(resultados_por_medio)} en "
                         f"{carpeta_proyecto} (el live sigue).")
                 progreso(min(0.95, 0.1 + 0.1 * n_tramo),
                          f"Tramo {n_tramo} procesado "
-                         f"({len(resultados)} reels)")
+                         f"({_total_reels(resultados_por_medio)} reels)")
             if not grabando():
                 # Última pasada por si apareció el tramo final
                 tramos = _listar_tramos(carpeta_tramos)
@@ -438,31 +565,35 @@ def procesar_proyecto_live(url, info=None, n_clips=5, duracion_clip=59,
             time.sleep(2)
 
         # Respaldo sin dirección directa: capturar completo y segmentar
-        if not archivo_simulado and proc is None and not resultados and \
+        if not archivo_simulado and proc is None and \
+                _total_reels(resultados_por_medio) == 0 and \
                 not _listar_tramos(carpeta_tramos):
             _respaldo_live_completo(url, carpeta_tmp, carpeta_tramos,
-                                    seg_tramo, carpeta_proyecto,
+                                    seg_tramo, carpetas,
                                     clips_por_tramo, duracion_clip, modelo,
-                                    resultados, titulo, nota,
-                                    cancel_event, log, medio=medio)
+                                    resultados_por_medio, titulo, nota,
+                                    cancel_event, log)
 
         if cancel_event is not None:
             cancel_event.clear()   # «Detener» en live = dejar de grabar
-        _escribir_textos(carpeta_proyecto, titulo, url, resultados,
-                         duracion_clip, nota=nota, medio=medio)
+        _escribir_textos_todos(carpetas, resultados_por_medio, titulo,
+                               url, duracion_clip, nota=nota)
+        todos = [r for m in lista_medios
+                 for r in resultados_por_medio[m]]
         progreso(1.0, "Live terminado")
-        log(f"✅ Live terminado: {len(resultados)} reels en total en "
-            f"{carpeta_proyecto}")
-        return {"carpeta": carpeta_proyecto, "reels": resultados,
-                "titulo": titulo}
+        log(f"✅ Live terminado: {len(todos)} reels en total en "
+            f"{'; '.join(carpetas.values())}")
+        return {"carpeta": carpeta_proyecto, "carpetas": carpetas,
+                "reels": todos, "titulo": titulo}
     finally:
         shutil.rmtree(carpeta_tmp, ignore_errors=True)
 
 
-def _procesar_tramo(tramo, n_tramo, carpeta_proyecto, carpeta_tmp,
-                    clips_por_tramo, duracion_clip, modelo, resultados,
-                    cancel_event, log, medio=None):
-    """Procesa UN tramo de live ya completo. Devuelve reels nuevos."""
+def _procesar_tramo(tramo, n_tramo, carpetas, carpeta_tmp,
+                    clips_por_tramo, duracion_clip, modelo,
+                    resultados_por_medio, cancel_event, log):
+    """Procesa UN tramo de live ya completo (todas las marcas).
+    Devuelve cuántas versiones de reel nuevas generó."""
     try:
         dur = clips_mod.duracion_video(tramo)
     except Exception:
@@ -475,16 +606,16 @@ def _procesar_tramo(tramo, n_tramo, carpeta_proyecto, carpeta_tmp,
         "el live sigue…")
     # En un tramo, «Detener» no debe abortar el procesamiento a medias:
     # la señal de cancelación se revisa solo entre tramos/grabación.
-    return _generar_reels(tramo, carpeta_proyecto, carpeta_tmp,
+    return _generar_reels(tramo, carpetas, carpeta_tmp,
                           clips_por_tramo, duracion_clip, modelo,
-                          resultados, cancel_event=None, log=log,
-                          etiqueta=f"[tramo {n_tramo}] ", medio=medio)
+                          resultados_por_medio, cancel_event=None,
+                          log=log, etiqueta=f"[tramo {n_tramo}] ")
 
 
 def _respaldo_live_completo(url, carpeta_tmp, carpeta_tramos, seg_tramo,
-                            carpeta_proyecto, clips_por_tramo,
-                            duracion_clip, modelo, resultados, titulo,
-                            nota, cancel_event, log, medio=None):
+                            carpetas, clips_por_tramo,
+                            duracion_clip, modelo, resultados_por_medio,
+                            titulo, nota, cancel_event, log):
     """Sin stream directo: captura completa con yt-dlp y segmenta."""
     plantilla = os.path.join(carpeta_tmp, "original.%(ext)s")
     cmd = _yt_dlp_base() + [
@@ -506,11 +637,11 @@ def _respaldo_live_completo(url, carpeta_tmp, carpeta_tramos, seg_tramo,
          os.path.join(carpeta_tramos, "tramo-%03d.ts")],
         log=log)
     for i, tramo in enumerate(_listar_tramos(carpeta_tramos), start=1):
-        _procesar_tramo(tramo, i, carpeta_proyecto, carpeta_tmp,
+        _procesar_tramo(tramo, i, carpetas, carpeta_tmp,
                         clips_por_tramo, duracion_clip, modelo,
-                        resultados, cancel_event, log, medio=medio)
-        _escribir_textos(carpeta_proyecto, titulo, url, resultados,
-                         duracion_clip, nota=nota, medio=medio)
+                        resultados_por_medio, cancel_event, log)
+        _escribir_textos_todos(carpetas, resultados_por_medio, titulo,
+                               url, duracion_clip, nota=nota)
 
 
 def _productor_simulado(archivo, carpeta_tramos, seg_tramo, log):
@@ -566,6 +697,11 @@ def main():
     ap.add_argument("--medio", default=None,
                     help="Medio/marca de los reels (ej.: '@MediosACN'; "
                          "defecto: Sin marca)")
+    ap.add_argument("--medios", default=None,
+                    help="VARIOS medios separados por comas "
+                         "(multimarca): de una sola corrida salen los "
+                         "reels de cada medio, cada uno en su carpeta. "
+                         "Ej.: '@MediosACN,Diario Libertad,TeleMacro'")
     ap.add_argument("--live-simulado", action="store_true",
                     help="PRUEBAS: tratar --archivo como un live que "
                          "llega en tramos")
@@ -595,7 +731,9 @@ def main():
                 archivo=valor if tipo == "archivo" else None,
                 n_clips=args.clips, duracion_clip=args.duracion,
                 carpeta_salida=args.salida, nombre_modelo=args.modelo,
-                minutos_tramo=args.minutos_tramo, medio=args.medio)
+                minutos_tramo=args.minutos_tramo, medio=args.medio,
+                medios=([m.strip() for m in args.medios.split(",")
+                         if m.strip()] if args.medios else None))
             print("Carpeta:", r["carpeta"])
         except Exception as e:
             print("ERROR en este proyecto (se sigue con el siguiente):", e)

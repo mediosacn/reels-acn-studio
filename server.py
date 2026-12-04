@@ -8,7 +8,12 @@ Sustituye la ventana Tkinter por una página en el navegador:
 - Solo usa la biblioteca estándar de Python (http.server). Sin Flask.
 - Reutiliza pipeline.py / clips.py / transcribir.py / textos.py tal cual:
   análisis del video completo, reels a pantalla completa 9:16 con
-  seguimiento de cara, live en tramos, título/descripción/hashtags.
+  encuadre FIJO centrado en la persona, live en tramos,
+  título/descripción/hashtags.
+- v2.2: el medio es de SELECCIÓN MÚLTIPLE (multimarca): de un mismo
+  video salen los reels de cada medio elegido en una sola corrida,
+  cada medio en su carpeta SalidaReels/<MEDIO>/<proyecto-fecha-hora>/
+  y sin sobrescribir nunca los reels de corridas anteriores.
 - Pensado para el paquete portátil: el .bat arranca este servidor con el
   Python incluido en la carpeta y abre el navegador solo.
 
@@ -63,6 +68,9 @@ _log = collections.deque(maxlen=600)
 _estado = {"procesando": False, "salida": SALIDA_DEFECTO}
 _cancel = threading.Event()
 _siguiente_id = [1]
+# Estados en los que un proyecto ya no trabaja y se puede quitar de
+# la lista (v2.2). Quitar NUNCA borra archivos del disco.
+ESTADOS_QUITABLES = ("terminado", "error", "detenido")
 
 
 def registrar(mensaje):
@@ -98,14 +106,16 @@ def _trabajador():
             proyecto = pendientes[0]
             proyecto["estado"] = "procesando"
             proyecto["mensaje"] = "Empezando…"
+            medios_proy = proyecto.get("medios") or \
+                [proyecto.get("medio") or "Sin marca"]
             registrar(f"\n=== Proyecto: {proyecto['url']} "
                       f"({proyecto['clips']} clips de "
                       f"{proyecto['duracion']} s, "
-                      f"medio: {proyecto.get('medio') or 'Sin marca'}) ===")
+                      f"medios: {', '.join(medios_proy)}) ===")
             try:
                 resultado = pipeline.procesar_proyecto(
                     url=proyecto["url"],
-                    medio=proyecto.get("medio"),
+                    medios=medios_proy,
                     n_clips=proyecto["clips"],
                     duracion_clip=proyecto["duracion"],
                     carpeta_salida=_estado["salida"],
@@ -113,11 +123,13 @@ def _trabajador():
                     cancel_event=_cancel,
                     log=registrar,
                     progreso=_progreso_de(proyecto))
-                proyecto["carpeta"] = resultado.get("carpeta", "")
+                carpetas_res = resultado.get("carpetas") or {}
+                proyecto["carpeta"] = "; ".join(
+                    carpetas_res.values()) or resultado.get("carpeta", "")
                 proyecto["estado"] = "terminado"
                 proyecto["mensaje"] = (
-                    f"Listo: {len(resultado.get('reels', []))} reels en "
-                    f"{proyecto['carpeta']}")
+                    f"Listo: {len(resultado.get('reels', []))} reels "
+                    f"en {len(carpetas_res) or 1} carpeta(s) de marca")
             except Exception as e:  # un proyecto malo no detiene la cola
                 from clips import Cancelado
                 if isinstance(e, Cancelado) or _cancel.is_set():
@@ -174,6 +186,9 @@ PAGINA = """<!DOCTYPE html>
          padding:10px; height:220px; overflow-y:auto; white-space:pre-wrap;
          font-family:Consolas, monospace; font-size:13px; }
   .mini { font-size:13px; color:#b9c0c8; }
+  .chk { display:block; font-size:14px; color:#f2f2f2; margin:3px 0;
+         cursor:pointer; }
+  .chk input { width:17px; height:17px; vertical-align:-3px; }
   td input[type=number] { width:64px; font-size:14px; padding:4px; }
 </style>
 </head>
@@ -198,23 +213,47 @@ https://www.facebook.com/..."></textarea>
         </select>
         <input type="number" id="duracion_otra" min="5" max="90"
                placeholder="Otro: 5–90" style="width:130px"></div>
-      <div><label>Medio / marca de los reels</label>
-        <select id="medio" style="width:230px">
-          <option>@MediosACN</option><option>Diario Libertad</option>
-          <option>Noticias SIM</option><option>TeleMacro</option>
-          <option>Cristianos Unidos</option>
-          <option>Comunitarios al Día</option>
-          <option>Diario La Vox</option><option>Fe y Política</option>
-          <option>Líder Municipal</option>
-          <option>Lo Último de Hoy</option>
-          <option>Sociedad Comunitaria</option>
-          <option>Ranking Político</option>
-          <option>Villaman con el Pueblo</option>
-          <option>El Papá de las Redes</option>
-          <option>Sin marca</option>
-        </select>
-        <div class="mini">Los reels salen con el logo (o el nombre)
-        de ese medio en la esquina, y su hashtag en los textos.</div></div>
+      <div><label>Medios / marcas de los reels
+        (puedes elegir VARIOS a la vez)</label>
+        <div id="medios" style="max-height:190px; overflow-y:auto;
+          background:#0d1013; border:1px solid #39424e;
+          border-radius:8px; padding:8px 10px; min-width:230px">
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="@MediosACN" checked> @MediosACN</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="Diario Libertad"> Diario Libertad</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="Noticias SIM"> Noticias SIM</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="TeleMacro"> TeleMacro</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="Cristianos Unidos"> Cristianos Unidos</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="Comunitarios al Día"> Comunitarios al Día</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="Diario La Vox"> Diario La Vox</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="Fe y Política"> Fe y Política</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="Líder Municipal"> Líder Municipal</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="Lo Último de Hoy"> Lo Último de Hoy</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="Sociedad Comunitaria"> Sociedad Comunitaria</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="Ranking Político"> Ranking Político</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="Villaman con el Pueblo"> Villaman con el Pueblo</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="El Papá de las Redes"> El Papá de las Redes</label>
+          <label class="chk"><input type="checkbox" class="medio-check"
+            value="Sin marca"> Sin marca</label>
+        </div>
+        <div class="mini">De UN mismo video salen los reels para CADA
+        medio elegido en una sola corrida (no hay que repetir el
+        proyecto por marca): cada medio guarda sus reels en su propia
+        carpeta, con su logo (o su nombre) en la esquina y su hashtag
+        en los textos. Si no marcas ninguno, salen «Sin marca».</div></div>
       <div><label>Si es un LIVE: minutos por tramo</label>
         <input type="number" id="minutos" value="5" min="1" max="30">
         <div class="mini">En un live, los reels van saliendo cada
@@ -224,16 +263,33 @@ https://www.facebook.com/..."></textarea>
   </div>
 
   <div class="panel">
+    <h2>📁 Carpeta donde se guardan los reels</h2>
+    <div class="fila">
+      <input type="text" id="carpeta_salida" style="flex:1;
+        min-width:300px; font-size:15px; padding:10px; border-radius:8px;
+        border:1px solid #39424e; background:#0d1013; color:#fff">
+      <button class="normal" id="btn_usar_carpeta">Usar esta carpeta</button>
+    </div>
+    <p class="mini">Ahí dentro cada medio guarda sus reels en su propia
+    subcarpeta. El cambio aplica a los proyectos que se procesen
+    DESPUÉS de pulsarlo. Si la carpeta no existe, se crea sola.</p>
+  </div>
+
+  <div class="panel">
     <h2>2. Tus proyectos</h2>
     <table><thead><tr><th>Link</th><th>Medio</th><th>Clips</th>
-      <th>Segundos</th><th>Estado</th></tr></thead><tbody id="tabla">
-      <tr><td colspan="5" class="mini">Todavía no hay proyectos.</td></tr>
+      <th>Segundos</th><th>Estado</th><th></th></tr></thead>
+      <tbody id="tabla">
+      <tr><td colspan="6" class="mini">Todavía no hay proyectos.</td></tr>
       </tbody></table>
     <button class="grande" id="btn_procesar">▶ HACER MIS REELS</button>
     <div class="fila" style="margin-top:12px">
       <button class="gris" id="btn_detener">■ Detener</button>
       <button class="normal" id="btn_carpeta">📂 Abrir carpeta de reels</button>
+      <button class="gris" id="btn_limpiar">🧹 Limpiar terminados</button>
     </div>
+    <p class="mini">«Quitar» y «Limpiar terminados» SOLO limpian esta
+    lista: NO borran los archivos de reels ya guardados en tu disco.</p>
     <p class="mini" id="salida"></p>
   </div>
 
@@ -255,10 +311,12 @@ $('btn_agregar').onclick = async () => {
   if (!links) { alert('Pega al menos un link.'); return; }
   let dur = parseInt($('duracion_otra').value) ||
             parseInt($('duracion').value);
+  const medios = [...document.querySelectorAll('.medio-check:checked')]
+    .map(c => c.value);
   await api('/api/agregar', {links,
     clips: parseInt($('clips').value) || 5, duracion: dur,
     minutos: parseFloat($('minutos').value) || 5,
-    medio: $('medio').value});
+    medios: medios.length ? medios : ['Sin marca']});
   $('links').value = ''; $('duracion_otra').value = '';
   refrescar();
 };
@@ -267,27 +325,50 @@ $('btn_procesar').onclick = async () => {
 };
 $('btn_detener').onclick = async () => { await api('/api/detener', {}); };
 $('btn_carpeta').onclick = async () => { await api('/api/carpeta', {}); };
+$('btn_usar_carpeta').onclick = async () => {
+  const r = await api('/api/salida',
+    {carpeta: $('carpeta_salida').value.trim()});
+  if (r.error) { alert(r.error); }
+  refrescar();
+};
+$('btn_limpiar').onclick = async () => {
+  await api('/api/limpiar', {}); refrescar();
+};
+async function quitarProyecto(id) {
+  await api('/api/quitar', {id}); refrescar();
+}
 function claseEstado(e) {
   return e === 'terminado' ? 'ok' : (e === 'error' ? 'mal' :
          (e === 'procesando' ? 'curso' : ''));
 }
+const QUITABLES = ['terminado', 'error', 'detenido'];
 async function refrescar() {
   try {
     const e = await api('/api/estado');
     $('salida').textContent = 'Carpeta de salida: ' + e.salida;
+    if (document.activeElement !== $('carpeta_salida')) {
+      $('carpeta_salida').value = e.salida;
+    }
     $('btn_procesar').disabled = e.procesando;
     const tb = $('tabla');
     if (!e.proyectos.length) {
-      tb.innerHTML = '<tr><td colspan="5" class="mini">' +
+      tb.innerHTML = '<tr><td colspan="6" class="mini">' +
         'Todavía no hay proyectos.</td></tr>';
     } else {
       tb.innerHTML = e.proyectos.map(p =>
         '<tr><td style="word-break:break-all">' + p.url + '</td>' +
-        '<td>' + (p.medio || 'Sin marca') + '</td>' +
+        '<td>' + ((p.medios && p.medios.length) ? p.medios.join(', ')
+                 : (p.medio || 'Sin marca')) + '</td>' +
         '<td>' + p.clips + '</td><td>' + p.duracion + '</td>' +
         '<td class="estado ' + claseEstado(p.estado) + '">' + p.estado +
         (p.mensaje ? '<div class="mini">' + p.mensaje + '</div>' : '') +
+        '</td><td>' + (QUITABLES.includes(p.estado)
+          ? '<button class="gris btn-quitar" data-id="' + p.id +
+            '">Quitar</button>' : '') +
         '</td></tr>').join('');
+      tb.querySelectorAll('.btn-quitar').forEach(b => {
+        b.onclick = () => quitarProyecto(parseInt(b.dataset.id));
+      });
     }
     $('log').textContent = e.log.join('\\n');
     $('log').scrollTop = $('log').scrollHeight;
@@ -345,10 +426,14 @@ class Manejador(BaseHTTPRequestHandler):
         datos = self._leer_json()
         if self.path == "/api/agregar":
             import pipeline
-            import marcas as marcas_mod
-            medio = str(datos.get("medio") or "Sin marca")
-            if medio not in marcas_mod.MEDIOS:
-                medio = "Sin marca"
+            # Multimarca (v2.2): la página manda «medios» (lista de
+            # los medios marcados). Se sigue aceptando el «medio»
+            # único de la v2.1 por compatibilidad.
+            crudos = datos.get("medios")
+            if not isinstance(crudos, list) or not crudos:
+                crudos = [datos.get("medio") or "Sin marca"]
+            medios = pipeline._normalizar_medios(
+                [str(m) for m in crudos])
             creados = 0
             for linea in str(datos.get("links", "")).splitlines():
                 url = linea.strip()
@@ -362,7 +447,8 @@ class Manejador(BaseHTTPRequestHandler):
                 with _lock:
                     _proyectos.append({
                         "id": _siguiente_id[0], "url": url,
-                        "medio": medio,
+                        "medio": ", ".join(medios),
+                        "medios": medios,
                         "clips": max(1, int(datos.get("clips", 5))),
                         "duracion": duracion,
                         "minutos": float(datos.get("minutos", 5)),
@@ -384,6 +470,63 @@ class Manejador(BaseHTTPRequestHandler):
             _cancel.set()
             registrar("Deteniendo el proyecto actual…")
             self._json({"ok": True})
+        elif self.path == "/api/salida":
+            # Cambiar la carpeta donde se guardan los reels (v2.2).
+            # Aplica a los proyectos que se procesen después; si la
+            # carpeta no existe, se crea. Queda avisado en el registro.
+            ruta = str(datos.get("carpeta") or "").strip()
+            if not ruta:
+                return self._json(
+                    {"error": "Escribe la ruta de la carpeta."}, 400)
+            ruta = os.path.abspath(os.path.expanduser(ruta))
+            try:
+                os.makedirs(ruta, exist_ok=True)
+            except Exception as e:
+                return self._json(
+                    {"error": f"No se pudo crear esa carpeta: {e}"},
+                    400)
+            with _lock:
+                _estado["salida"] = ruta
+            registrar(f"📁 Carpeta de salida cambiada a: {ruta} "
+                      "(aplica a los proyectos siguientes)")
+            self._json({"ok": True, "salida": ruta})
+        elif self.path == "/api/quitar":
+            # Quitar UN proyecto de la lista (solo si ya terminó,
+            # dio error o fue detenido). NO borra archivos del disco.
+            try:
+                pid = int(datos.get("id"))
+            except (TypeError, ValueError):
+                return self._json({"error": "Falta el proyecto."}, 400)
+            with _lock:
+                proyecto = next((p for p in _proyectos
+                                 if p["id"] == pid), None)
+                if proyecto is None:
+                    return self._json(
+                        {"error": "Ese proyecto ya no está en la "
+                                  "lista."}, 404)
+                if proyecto["estado"] not in ESTADOS_QUITABLES:
+                    return self._json(
+                        {"error": "Ese proyecto todavía está trabajando "
+                                  "o en cola; solo se pueden quitar los "
+                                  "terminados, detenidos o con error."},
+                        400)
+                _proyectos.remove(proyecto)
+            registrar(f"Proyecto quitado de la lista: {proyecto['url']} "
+                      "(los reels guardados en el disco NO se borran)")
+            self._json({"ok": True})
+        elif self.path == "/api/limpiar":
+            # Quitar de una vez todos los terminados/detenidos/error.
+            # NO borra archivos del disco.
+            with _lock:
+                antes = len(_proyectos)
+                _proyectos[:] = [p for p in _proyectos
+                                 if p["estado"] not in
+                                 ESTADOS_QUITABLES]
+                quitados = antes - len(_proyectos)
+            registrar(f"🧹 Lista limpiada: {quitados} proyecto(s) "
+                      "quitado(s). Los reels guardados en el disco "
+                      "NO se borran.")
+            self._json({"ok": True, "quitados": quitados})
         elif self.path == "/api/carpeta":
             carpeta = _estado["salida"]
             os.makedirs(carpeta, exist_ok=True)
