@@ -155,51 +155,88 @@ PAGINA = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Reels ACN Studio</title>
 <style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; }
   body { font-family: 'Segoe UI', Arial, sans-serif; background:#111418;
          color:#f2f2f2; margin:0; padding:0; }
-  .caja { max-width: 860px; margin: 0 auto; padding: 20px 16px 40px; }
-  h1 { font-size: 28px; margin: 10px 0 2px; }
-  .sub { color:#b9c0c8; margin: 0 0 18px; }
-  .panel { background:#1b2027; border:1px solid #2c333d; border-radius:12px;
-           padding:16px; margin-bottom:16px; }
-  .panel h2 { font-size:18px; margin:0 0 10px; }
-  textarea { width:100%; box-sizing:border-box; min-height:110px;
-             border-radius:8px; border:1px solid #39424e; padding:10px;
-             font-size:15px; background:#0d1013; color:#fff; }
-  label { display:block; font-size:14px; color:#cfd6dd; margin:10px 0 4px; }
-  input[type=number], select { font-size:16px; padding:8px; border-radius:8px;
-             border:1px solid #39424e; background:#0d1013; color:#fff;
-             width:110px; }
-  .fila { display:flex; gap:18px; flex-wrap:wrap; }
-  button { font-size:17px; font-weight:600; border:0; border-radius:10px;
-           padding:12px 22px; cursor:pointer; }
-  .grande { background:#e63946; color:#fff; width:100%; margin-top:14px; }
+  .caja { height: 100vh; height: 100dvh; display: flex;
+          flex-direction: column; gap: 8px; padding: 8px 12px; }
+  header { display: flex; align-items: baseline; gap: 14px;
+           flex-wrap: wrap; }
+  h1 { font-size: 21px; margin: 0; white-space: nowrap; }
+  .sub { color:#b9c0c8; margin: 0; font-size: 12.5px; flex: 1;
+         min-width: 280px; }
+  main { flex: 1; min-height: 0; display: grid;
+         grid-template-columns: minmax(480px, 44%) 1fr; gap: 10px; }
+  .panel { background:#1b2027; border:1px solid #2c333d;
+           border-radius:10px; padding:10px 12px; }
+  .panel h2 { font-size:15px; margin:0 0 6px; }
+  .col-form { display: flex; flex-direction: column; min-height: 0;
+              overflow: hidden; }
+  textarea { width:100%; height:56px; resize:none; border-radius:8px;
+             border:1px solid #39424e; padding:7px 9px; font-size:13.5px;
+             background:#0d1013; color:#fff; }
+  label { display:block; font-size:12.5px; color:#cfd6dd;
+          margin:7px 0 3px; }
+  input[type=number], select { font-size:14px; padding:5px 6px;
+             border-radius:7px; border:1px solid #39424e;
+             background:#0d1013; color:#fff; width:96px; }
+  .fila { display:flex; gap:14px; flex-wrap:wrap; }
+  button { font-size:15px; font-weight:600; border:0; border-radius:9px;
+           padding:8px 16px; cursor:pointer; }
+  .grande { background:#e63946; color:#fff; width:100%; margin-top:8px;
+            padding:10px 16px; }
   .grande:disabled { background:#555; cursor:default; }
   .normal { background:#2f6fed; color:#fff; }
   .gris { background:#39424e; color:#fff; }
-  table { width:100%; border-collapse:collapse; font-size:14px; }
-  td, th { padding:8px 6px; border-bottom:1px solid #2c333d;
+  .btn-quitar { font-size:12px; padding:4px 10px; }
+  .medios { display:grid; grid-template-columns:repeat(3, minmax(0,1fr));
+            gap:1px 10px; background:#0d1013; border:1px solid #39424e;
+            border-radius:8px; padding:6px 9px; }
+  .chk { display:flex; align-items:center; gap:5px; font-size:12.5px;
+         color:#f2f2f2; margin:0; padding:1.5px 0; cursor:pointer; }
+  .chk input { width:15px; height:15px; flex:none; margin:0; }
+  .mini { font-size:11.5px; color:#b9c0c8; line-height:1.35;
+          margin:5px 0 0; }
+  .col-proy { display:flex; flex-direction:column; min-height:0; }
+  .tabla-wrap { flex:1; min-height:0; overflow-y:auto; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  td, th { padding:5px 6px; border-bottom:1px solid #2c333d;
            text-align:left; vertical-align:top; }
+  thead th { position:sticky; top:0; background:#1b2027; }
   .estado { font-weight:700; }
   .ok { color:#5ad06e; } .mal { color:#ff7b72; } .curso { color:#ffd166; }
-  #log { background:#0d1013; border:1px solid #2c333d; border-radius:8px;
-         padding:10px; height:220px; overflow-y:auto; white-space:pre-wrap;
-         font-family:Consolas, monospace; font-size:13px; }
-  .mini { font-size:13px; color:#b9c0c8; }
-  .chk { display:block; font-size:14px; color:#f2f2f2; margin:3px 0;
-         cursor:pointer; }
-  .chk input { width:17px; height:17px; vertical-align:-3px; }
   td input[type=number] { width:64px; font-size:14px; padding:4px; }
+  #carpeta_salida { flex:1; min-width:180px; font-size:13.5px;
+             padding:7px 9px; border-radius:8px; border:1px solid #39424e;
+             background:#0d1013; color:#fff; }
+  footer.panel { padding:6px 12px 8px; }
+  footer h2 { font-size:13px; margin:0 0 4px; }
+  #log { background:#0d1013; border:1px solid #2c333d; border-radius:8px;
+         padding:6px 9px; height:62px; overflow:hidden;
+         white-space:pre-wrap; font-family:Consolas, monospace;
+         font-size:12px; }
+  @media (max-width: 980px) {
+    main { grid-template-columns: 1fr;
+           grid-template-rows: auto 1fr; }
+    .medios { grid-template-columns: repeat(2, minmax(0,1fr)); }
+    textarea { height: 42px; }
+    #log { height: 46px; }
+    h1 { font-size: 18px; }
+  }
 </style>
 </head>
 <body>
 <div class="caja">
-  <h1>🎬 Reels ACN Studio</h1>
-  <p class="sub">Pega los links, elige cuántos clips quieres y de qué
-  duración, y pulsa el botón grande. Los reels salen solos, en vertical
-  a pantalla completa, con subtítulos, título, descripción y hashtags.</p>
-
-  <div class="panel">
+  <header>
+    <h1>🎬 Reels ACN Studio</h1>
+    <p class="sub">Pega los links, elige cuántos clips quieres y de qué
+    duración, y pulsa el botón grande. Los reels salen solos, en vertical
+    a pantalla completa, con subtítulos, título, descripción y
+    hashtags.</p>
+  </header>
+  <main>
+  <div class="panel col-form">
     <h2>1. Pega los links (uno por línea)</h2>
     <textarea id="links" placeholder="https://www.youtube.com/watch?v=...
 https://www.facebook.com/..."></textarea>
@@ -212,78 +249,74 @@ https://www.facebook.com/..."></textarea>
           <option selected>59</option><option>60</option><option>90</option>
         </select>
         <input type="number" id="duracion_otra" min="5" max="90"
-               placeholder="Otro: 5–90" style="width:130px"></div>
-      <div><label>Medios / marcas de los reels
-        (puedes elegir VARIOS a la vez)</label>
-        <div id="medios" style="max-height:190px; overflow-y:auto;
-          background:#0d1013; border:1px solid #39424e;
-          border-radius:8px; padding:8px 10px; min-width:230px">
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="@MediosACN" checked> @MediosACN</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="Diario Libertad"> Diario Libertad</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="Noticias SIM"> Noticias SIM</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="TeleMacro"> TeleMacro</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="Cristianos Unidos"> Cristianos Unidos</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="Comunitarios al Día"> Comunitarios al Día</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="Diario La Vox"> Diario La Vox</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="Fe y Política"> Fe y Política</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="Líder Municipal"> Líder Municipal</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="Lo Último de Hoy"> Lo Último de Hoy</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="Sociedad Comunitaria"> Sociedad Comunitaria</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="Ranking Político"> Ranking Político</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="Villaman con el Pueblo"> Villaman con el Pueblo</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="El Papá de las Redes"> El Papá de las Redes</label>
-          <label class="chk"><input type="checkbox" class="medio-check"
-            value="Sin marca"> Sin marca</label>
-        </div>
-        <div class="mini">De UN mismo video salen los reels para CADA
-        medio elegido en una sola corrida (no hay que repetir el
-        proyecto por marca): cada medio guarda sus reels en su propia
-        carpeta, con su logo (o su nombre) en la esquina y su hashtag
-        en los textos. Si no marcas ninguno, salen «Sin marca».</div></div>
+               placeholder="Otro: 5–90" style="width:110px"></div>
       <div><label>Si es un LIVE: minutos por tramo</label>
         <input type="number" id="minutos" value="5" min="1" max="30">
-        <div class="mini">En un live, los reels van saliendo cada
-        tramo, sin esperar a que termine.</div></div>
+        </div>
     </div>
-    <button class="grande" id="btn_agregar">➕ Agregar a la lista</button>
-  </div>
-
-  <div class="panel">
-    <h2>📁 Carpeta donde se guardan los reels</h2>
-    <div class="fila">
-      <input type="text" id="carpeta_salida" style="flex:1;
-        min-width:300px; font-size:15px; padding:10px; border-radius:8px;
-        border:1px solid #39424e; background:#0d1013; color:#fff">
+    <label>Medios / marcas de los reels
+      (puedes elegir VARIOS a la vez)</label>
+    <div class="medios" id="medios">
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="@MediosACN" checked> @MediosACN</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="Diario Libertad"> Diario Libertad</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="Noticias SIM"> Noticias SIM</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="TeleMacro"> TeleMacro</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="Cristianos Unidos"> Cristianos Unidos</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="Comunitarios al Día"> Comunitarios al Día</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="Diario La Vox"> Diario La Vox</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="Fe y Política"> Fe y Política</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="Líder Municipal"> Líder Municipal</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="Lo Último de Hoy"> Lo Último de Hoy</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="Sociedad Comunitaria"> Sociedad Comunitaria</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="Ranking Político"> Ranking Político</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="Villaman con el Pueblo"> Villaman con el Pueblo</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="El Papá de las Redes"> El Papá de las Redes</label>
+      <label class="chk"><input type="checkbox" class="medio-check"
+        value="Sin marca"> Sin marca</label>
+    </div>
+    <p class="mini">De UN mismo video salen los reels para CADA
+    medio elegido en una sola corrida (no hay que repetir el
+    proyecto por marca): cada medio guarda sus reels en su propia
+    carpeta, con su logo (o su nombre) en la esquina y su hashtag
+    en los textos. Si no marcas ninguno, salen «Sin marca». En un
+    live, los reels van saliendo cada tramo, sin esperar a que
+    termine.</p>
+    <label>📁 Carpeta donde se guardan los reels</label>
+    <div class="fila" style="flex-wrap:nowrap; align-items:center">
+      <input type="text" id="carpeta_salida">
       <button class="normal" id="btn_usar_carpeta">Usar esta carpeta</button>
     </div>
     <p class="mini">Ahí dentro cada medio guarda sus reels en su propia
     subcarpeta. El cambio aplica a los proyectos que se procesen
     DESPUÉS de pulsarlo. Si la carpeta no existe, se crea sola.</p>
+    <button class="grande" id="btn_agregar">➕ Agregar a la lista</button>
   </div>
 
-  <div class="panel">
+  <div class="panel col-proy">
     <h2>2. Tus proyectos</h2>
+    <div class="tabla-wrap">
     <table><thead><tr><th>Link</th><th>Medio</th><th>Clips</th>
       <th>Segundos</th><th>Estado</th><th></th></tr></thead>
       <tbody id="tabla">
       <tr><td colspan="6" class="mini">Todavía no hay proyectos.</td></tr>
       </tbody></table>
+    </div>
     <button class="grande" id="btn_procesar">▶ HACER MIS REELS</button>
-    <div class="fila" style="margin-top:12px">
+    <div class="fila" style="margin-top:8px">
       <button class="gris" id="btn_detener">■ Detener</button>
       <button class="normal" id="btn_carpeta">📂 Abrir carpeta de reels</button>
       <button class="gris" id="btn_limpiar">🧹 Limpiar terminados</button>
@@ -292,11 +325,12 @@ https://www.facebook.com/..."></textarea>
     lista: NO borran los archivos de reels ya guardados en tu disco.</p>
     <p class="mini" id="salida"></p>
   </div>
+  </main>
 
-  <div class="panel">
+  <footer class="panel">
     <h2>3. Lo que va pasando</h2>
     <div id="log">Cargando…</div>
-  </div>
+  </footer>
 </div>
 <script>
 const $ = id => document.getElementById(id);
