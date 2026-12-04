@@ -1,0 +1,91 @@
+============================================================
+  REELS ACN STUDIO — versión .exe único (v2.1)
+  Lee esto completo antes de usarla. Está en palabras simples.
+============================================================
+
+QUÉ ES ESTE ARCHIVO
+-------------------
+«Reels ACN Studio.exe» es TODA la app en UN SOLO archivo.
+No hay que instalar nada, no hay carpetas con miles de
+archivos, no hay .bat ni ventanas raras.
+
+CÓMO SE ABRE (siempre igual)
+----------------------------
+1. Deja el archivo «Reels ACN Studio.exe» en tu Escritorio.
+2. Hazle DOBLE CLIC.
+3. Se abre una ventana negra pequeña (ese es el motor y su
+   registro: NO la cierres mientras uses la app) y a los
+   pocos segundos se abre tu navegador con la app.
+4. Para cerrarla: cierra esa ventana negra.
+
+Si le das doble clic y la app ya estaba abierta, solo se
+vuelve a abrir el navegador. No pasa nada malo.
+
+CÓMO SE USA
+-----------
+1. Pega los links en el cuadro de arriba, UNO POR LÍNEA.
+   Puedes pegar varios: cada link es un proyecto.
+2. Elige cuántos clips quieres, la duración de cada clip
+   (15, 30, 45, 59, 60 o 90 segundos, o tu número entre
+   5 y 90) y el MEDIO (la marca que llevarán los reels).
+3. Pulsa «Agregar a la lista» y luego «HACER MIS REELS».
+4. La app trabaja los proyectos DE UNO EN UNO. En el
+   registro de la página ves todo lo que va haciendo.
+5. Al terminar, pulsa «Abrir carpeta de reels».
+
+La app SIEMPRE analiza el video completo para escoger los
+mejores momentos. Los reels salen en vertical a PANTALLA
+COMPLETA 9:16, siguiendo a la persona, con subtítulos,
+sin recortar caras ni cabezas. Por cada reel también te
+escribe el título, la descripción y los hashtags, con el
+hashtag del medio elegido en quinto lugar.
+
+SI EL LINK ES UN LIVE (EN VIVO)
+-------------------------------
+La app graba el live en TRAMOS (los minutos que pongas,
+por defecto 5) y va generando los reels de cada tramo
+MIENTRAS el live sigue. No espera a que termine.
+Los clips de un tramo salen al completarse ese tramo.
+
+DÓNDE QUEDAN LOS REELS
+----------------------
+En una carpeta llamada «SalidaReels» que se crea JUNTO
+AL .EXE (si el .exe está en el Escritorio, la carpeta
+queda en el Escritorio), ordenados por fecha y proyecto,
+con su textos.txt (título, descripción y hashtags).
+
+LA PRIMERA VEZ QUE TRANSCRIBE
+-----------------------------
+La primera vez que la app escucha un video, descarga
+solo el «oído» (el modelo de voz de Whisper, ~1.5 GB).
+Necesita internet esa única vez y tarda un poco.
+Después ya trabaja sin descargar nada más, salvo los
+videos de los links que pegues.
+
+LA MARCA DE CADA MEDIO
+----------------------
+Los logos de tus 14 medios ya vienen DENTRO del .exe.
+Si un día quieres cambiar un logo, avísanos y se genera
+una versión nueva del .exe con el logo nuevo.
+
+SI ALGO FALLA
+-------------
+Junto al .exe se crea un archivo «registro.txt» con todo
+lo que la app fue haciendo. Si algo se detiene o sale un
+error, manda ese archivo y se corrige contra la causa
+exacta, sin adivinar.
+
+ESTE .EXE YA SE PROBÓ EN WINDOWS
+--------------------------------
+Antes de entregártelo, el .exe se compiló y se ENCENDIÓ
+en una computadora Windows real (la del servicio de
+construcción) y se comprobó que la página de la app
+responde. La evidencia quedó en las notas de la Release
+v2.1-exe en GitHub.
+Lo que falta probar en TU PC: un video completo de punta
+a punta, la velocidad con tu tarjeta NVIDIA y un live
+real. Eso solo se puede probar en tu máquina.
+
+============================================================
+  Reels ACN Studio v2.1 — Hecho para Medios ACN
+============================================================

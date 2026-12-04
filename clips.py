@@ -1,0 +1,583 @@
+# -*- coding: utf-8 -*-
+"""
+clips.py — Detección de los mejores momentos y corte de reels verticales.
+
+- Analiza SIEMPRE el video completo (sin tramo desde/hasta).
+- Puntúa ventanas usando la transcripción con marcas de tiempo:
+  densidad de palabras + frases fuertes (preguntas, exclamaciones,
+  palabras de impacto, cifras). Sin solapes entre clips elegidos.
+- Corte A PANTALLA COMPLETA 9:16 (v1.3): el reel LLENA el vertical
+  como si se hubiera grabado en 9:16. Nada de «video dentro de un
+  reel» con fondo difuminado (eliminado por petición de José).
+  Se usa recorte inteligente que SIGUE a la persona: OpenCV detecta
+  la cara principal (Haar), la ventana vertical 9:16 se centra en
+  ella con margen y su movimiento se suaviza entre muestras (sin
+  saltos). La ventana conserva la ALTURA COMPLETA del video
+  original, así que NUNCA se cortan caras ni cabezas por arriba o
+  por abajo; horizontalmente se centra en la cara con margen, y si
+  hay varias personas se sigue a la principal (la cara más grande).
+  Si no se detecta cara: cuerpo (upper-body), luego movimiento, y
+  por último el centro del encuadre. Si OpenCV no está disponible,
+  se usa la ventana central (sigue siendo pantalla completa).
+- Subtítulos quemados desde la transcripción del clip.
+- Salida: yuv420p, rango TV, +faststart (verificado con ffprobe).
+"""
+import os
+import re
+import subprocess
+
+ANCHO, ALTO = 1080, 1920
+
+PALABRAS_FUERTE = [
+    "importante", "atención", "atencion", "escucha", "nunca", "jamás", "jamas",
+    "siempre", "verdad", "mentira", "error", "problema", "solución", "solucion",
+    "secreto", "gratis", "dinero", "millones", "increíble", "increible",
+    "urgente", "alerta", "cuidado", "mira", "fíjate", "fijate", "atento",
+    "primero", "último", "ultimo", "mejor", "peor", "ganar", "perder",
+    "dios", "fe", "milagro", "poder", "gloria", "amén", "amen",
+]
+
+
+class Cancelado(Exception):
+    pass
+
+
+def ejecutar(cmd, cancel_event=None, log=None):
+    """Ejecuta un comando; si se pide cancelar, lo detiene."""
+    if log:
+        log("  $ " + " ".join(str(c) for c in cmd[:3]) + " …")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True,
+                            encoding="utf-8", errors="replace")
+    salida = []
+    while True:
+        linea = proc.stdout.readline()
+        if linea:
+            salida.append(linea)
+        if proc.poll() is not None:
+            resto = proc.stdout.read()
+            if resto:
+                salida.append(resto)
+            break
+        if cancel_event is not None and cancel_event.is_set():
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise Cancelado("Proceso cancelado por el usuario.")
+    if proc.returncode != 0:
+        raise RuntimeError("Comando falló (%s):\n%s" %
+                           (proc.returncode, "".join(salida)[-2000:]))
+    return "".join(salida)
+
+
+def duracion_video(ruta):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "csv=p=0", ruta],
+        capture_output=True, text=True)
+    return float(out.stdout.strip())
+
+
+_NVENC = None
+
+
+def hay_nvenc():
+    """
+    Comprueba NVENC con una codificación de prueba real (que ffmpeg
+    liste el encoder no basta: sin driver CUDA falla al abrirlo).
+    """
+    global _NVENC
+    if _NVENC is not None:
+        return _NVENC
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+             "color=black:s=256x256:d=0.1", "-c:v", "h264_nvenc",
+             "-f", "null", "-"],
+            capture_output=True, text=True, timeout=30)
+        _NVENC = (r.returncode == 0)
+    except Exception:
+        _NVENC = False
+    return _NVENC
+
+
+# ---------------------------------------------------------------- momentos
+def _puntuar(texto, duracion):
+    t = (texto or "").lower()
+    palabras = len(t.split())
+    densidad = palabras / max(duracion, 1.0)
+    puntos = densidad * 2.0
+    for p in PALABRAS_FUERTE:
+        if p in t:
+            puntos += 1.5
+    puntos += t.count("!") * 2.0 + t.count("¡") * 1.0
+    puntos += t.count("?") * 1.5 + t.count("¿") * 0.75
+    puntos += len(re.findall(r"\d+", t)) * 0.8
+    return puntos
+
+
+def detectar_momentos(segmentos, duracion_total, n_clips, dur_clip):
+    """
+    segmentos: lista de dicts {start, end, text} de TODO el video.
+    Devuelve hasta n_clips ventanas {start, end, texto, puntos},
+    ordenadas de mejor a peor puntuación, sin solaparse.
+    """
+    if duracion_total <= 0:
+        return []
+    if duracion_total <= dur_clip + 2:
+        texto = " ".join(s["text"] for s in segmentos)
+        return [{"start": 0.0, "end": duracion_total, "texto": texto,
+                 "puntos": 1.0}]
+
+    candidatas = []
+    if segmentos:
+        for i, seg in enumerate(segmentos):
+            inicio = seg["start"]
+            fin = inicio
+            textos = []
+            for seg2 in segmentos[i:]:
+                fin = seg2["end"]
+                textos.append(seg2["text"])
+                if fin - inicio >= dur_clip:
+                    break
+            if fin - inicio > dur_clip * 1.3:      # ventana demasiado larga
+                fin = inicio + dur_clip
+            if fin > duracion_total:
+                fin = duracion_total
+            if fin - inicio < min(10, dur_clip * 0.4):  # demasiado corta
+                continue
+            texto = " ".join(textos)
+            candidatas.append({
+                "start": round(inicio, 2), "end": round(fin, 2),
+                "texto": texto,
+                "puntos": _puntuar(texto, fin - inicio),
+            })
+    if not candidatas:
+        # Sin transcripción útil: ventanas repartidas por todo el video
+        paso = duracion_total / max(n_clips, 1)
+        for k in range(n_clips):
+            ini = k * paso
+            candidatas.append({"start": round(ini, 2),
+                               "end": round(min(ini + dur_clip, duracion_total), 2),
+                               "texto": "", "puntos": 0.0})
+
+    candidatas.sort(key=lambda c: -c["puntos"])
+    elegidas = []
+    for c in candidatas:
+        solapa = any(not (c["end"] <= e["start"] - 1.0 or
+                          c["start"] >= e["end"] + 1.0) for e in elegidas)
+        if not solapa:
+            elegidas.append(c)
+        if len(elegidas) >= n_clips:
+            break
+    return elegidas
+
+
+# -------------------------------------------------------------- subtítulos
+def _ass_tiempo(seg):
+    h = int(seg // 3600); m = int((seg % 3600) // 60)
+    s = seg % 60
+    return "%d:%02d:%05.2f" % (h, m, s)
+
+
+def _ass_escape(texto):
+    return (texto or "").replace("\\", "").replace("{", "").replace("}", "") \
+        .replace("\n", " ").strip()
+
+
+def crear_ass(segmentos, inicio_clip, ruta_ass):
+    """ASS con los subtítulos del clip (tiempos relativos al inicio del clip)."""
+    lineas = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        "PlayResX: 1080",
+        "PlayResY: 1920",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+        "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
+        "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding",
+        "Style: ACN,Arial,64,&H00FFFFFF,&H0000FFFF,&H00000000,&H96000000,"
+        "-1,0,0,0,100,100,0,0,1,4,1,2,60,60,260,1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, "
+        "MarginV, Effect, Text",
+    ]
+    for s in segmentos:
+        ini = max(0.0, s["start"] - inicio_clip)
+        fin = max(ini + 0.3, s["end"] - inicio_clip)
+        texto = _ass_escape(s["text"])
+        if not texto:
+            continue
+        # Partir líneas largas en bloques de ~32 caracteres
+        palabras = texto.split()
+        bloques, actual = [], ""
+        for p in palabras:
+            if len(actual) + len(p) + 1 > 32 and actual:
+                bloques.append(actual)
+                actual = p
+            else:
+                actual = (actual + " " + p).strip()
+        if actual:
+            bloques.append(actual)
+        texto_ass = "\\N".join(bloques[:3])
+        lineas.append("Dialogue: 0,%s,%s,ACN,,0,0,0,,%s" %
+                      (_ass_tiempo(ini), _ass_tiempo(fin), texto_ass))
+    with open(ruta_ass, "w", encoding="utf-8") as f:
+        f.write("\n".join(lineas))
+    return ruta_ass
+
+
+def _ruta_para_filtro(ruta):
+    """Escapa la ruta para el filtro subtitles de ffmpeg."""
+    r = os.path.abspath(ruta).replace("\\", "/")
+    r = r.replace(":", "\\:").replace("'", "\\'")
+    return r
+
+
+# ------------------------------------------------- recorte inteligente
+def _dimensiones(video):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height", "-of", "csv=p=0", video],
+        capture_output=True, text=True).stdout
+    # Algunos contenedores (TS de live) devuelven los valores en
+    # líneas separadas: se toman los dos primeros enteros del texto.
+    numeros = re.findall(r"\d+", out)
+    if len(numeros) < 2:
+        raise RuntimeError("ffprobe no devolvió las dimensiones del "
+                           "video: " + out[:200])
+    return int(numeros[0]), int(numeros[1])
+
+
+def _tiene_audio(video):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a",
+         "-show_entries", "stream=index", "-of", "csv=p=0", video],
+        capture_output=True, text=True).stdout.strip()
+    return bool(out)
+
+
+def _detectar_sujeto(cv2, cascadas, cuerpo_cascada, frame, prev_gray):
+    """
+    Devuelve (cx, cy, fuente) del sujeto principal en coordenadas del
+    frame de análisis, o (None, None, None) si no se detecta nada.
+    Prioridad: cara más grande → parte superior del cuerpo → movimiento.
+    """
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    gray = cv2.equalizeHist(gray)
+    alto, ancho = gray.shape
+    min_cara = max(24, int(min(ancho, alto) * 0.08))
+    for cascada in cascadas:
+        caras = cascada.detectMultiScale(
+            gray, scaleFactor=1.1, minNeighbors=5,
+            minSize=(min_cara, min_cara))
+        if len(caras):
+            x, y, w, h = max(caras, key=lambda c: c[2] * c[3])
+            return x + w / 2.0, y + h / 2.0, "cara"
+    if cuerpo_cascada is not None:
+        cuerpos = cuerpo_cascada.detectMultiScale(
+            gray, scaleFactor=1.1, minNeighbors=4,
+            minSize=(min_cara * 2, min_cara * 2))
+        if len(cuerpos):
+            x, y, w, h = max(cuerpos, key=lambda c: c[2] * c[3])
+            return x + w / 2.0, y + h * 0.30, "cuerpo"
+    if prev_gray is not None:
+        dif = cv2.absdiff(gray, prev_gray)
+        _, dif = cv2.threshold(dif, 25, 255, cv2.THRESH_BINARY)
+        momentos = cv2.moments(dif)
+        if momentos["m00"] > 5000:
+            return (momentos["m10"] / momentos["m00"],
+                    momentos["m01"] / momentos["m00"], "movimiento")
+    return None, None, None
+
+
+def calcular_trayectoria(video, inicio, dur, log=None, cancel_event=None,
+                         paso=0.5):
+    """
+    Calcula la trayectoria de la ventana vertical 9:16 que LLENA la
+    pantalla siguiendo a la persona durante el clip.
+
+    Devuelve (segmentos, cw, ch, fuente) donde segmentos es una lista
+    de (t0, t1, x, y) con tiempos RELATIVOS al inicio del clip y la
+    esquina superior izquierda de la ventana en píxeles del original.
+    La ventana conserva la altura completa del video (ch == alto) en
+    videos horizontales: las cabezas nunca se cortan verticalmente.
+    """
+    w, h = _dimensiones(video)
+    cw = int(h * 9 / 16)
+    ch = h
+    if cw >= w:                      # la fuente ya es vertical o cuadrada
+        cw = w
+        ch = int(w * 16 / 9)
+        if ch >= h:
+            return [(0.0, dur, 0, 0)], w, h, "ya-es-9:16"
+    x_centro = max(0, (w - cw) // 2)
+    y_centro = max(0, (h - ch) // 2)
+    try:
+        import cv2
+    except Exception:
+        if log:
+            log("  OpenCV no está disponible: recorte central a "
+                "pantalla completa (sin seguimiento).")
+        return [(0.0, dur, x_centro, y_centro)], cw, ch, "centro"
+    try:
+        base = cv2.data.haarcascades
+        cascadas = []
+        for nombre in ("haarcascade_frontalface_default.xml",
+                       "haarcascade_frontalface_alt2.xml"):
+            c = cv2.CascadeClassifier(os.path.join(base, nombre))
+            if not c.empty():
+                cascadas.append(c)
+        cuerpo = cv2.CascadeClassifier(
+            os.path.join(base, "haarcascade_upperbody.xml"))
+        if cuerpo.empty():
+            cuerpo = None
+        if not cascadas:
+            raise RuntimeError("sin cascadas de caras")
+    except Exception:
+        if log:
+            log("  No se pudieron cargar las cascadas de OpenCV: "
+                "recorte central a pantalla completa.")
+        return [(0.0, dur, x_centro, y_centro)], cw, ch, "centro"
+
+    cap = cv2.VideoCapture(video)
+    if not cap.isOpened():
+        return [(0.0, dur, x_centro, y_centro)], cw, ch, "centro"
+    escala = 640.0 / w if w > 640 else 1.0
+    muestras = []          # (t, cx, cy, fuente) en coords. del original
+    prev_gray = None
+    t = 0.0
+    while t < dur:
+        if cancel_event is not None and cancel_event.is_set():
+            cap.release()
+            raise Cancelado("Cancelado durante el análisis de encuadre.")
+        cap.set(cv2.CAP_PROP_POS_MSEC, (inicio + t) * 1000.0)
+        ok, frame = cap.read()
+        if not ok:
+            break
+        if escala < 1.0:
+            frame_a = cv2.resize(frame, (640, int(h * escala)))
+        else:
+            frame_a = frame
+        cx, cy, fuente = _detectar_sujeto(cv2, cascadas, cuerpo,
+                                          frame_a, prev_gray)
+        prev_gray = cv2.cvtColor(frame_a, cv2.COLOR_BGR2GRAY)
+        if cx is not None:
+            muestras.append((t, cx / escala, cy / escala, fuente))
+        t += paso
+    cap.release()
+    if not muestras:
+        if log:
+            log("  Sin sujeto detectable: ventana central a pantalla "
+                "completa.")
+        return [(0.0, dur, x_centro, y_centro)], cw, ch, "centro"
+
+    # Rellenar huecos (antes de la 1ª detección y entre detecciones)
+    tiempos = [inicio + i * paso for i in range(int(dur / paso) + 1)]
+    serie = []
+    ultimo = None
+    j = 0
+    for tt in tiempos:
+        while j < len(muestras) and muestras[j][0] <= tt - inicio + 1e-6:
+            ultimo = muestras[j]
+            j += 1
+        if ultimo is None:
+            serie.append((tt - inicio, w / 2.0, h / 2.0))
+        else:
+            serie.append((tt - inicio, ultimo[1], ultimo[2]))
+    fuente = muestras[0][3]
+
+    # Suavizado: media exponencial + límite de velocidad (sin saltos)
+    suav = []
+    cx_s, cy_s = serie[0][1], serie[0][2]
+    max_paso = 0.10 * w * paso        # máx. 10% del ancho por segundo
+    for (tt, cx, cy) in serie:
+        cx_s += 0.35 * (cx - cx_s)
+        cy_s += 0.35 * (cy - cy_s)
+        if suav:
+            px, py = suav[-1][1], suav[-1][2]
+            cx_s = min(max(cx_s, px - max_paso), px + max_paso)
+            cy_s = min(max(cy_s, py - max_paso), py + max_paso)
+        suav.append((tt, cx_s, cy_s))
+
+    # Convertir a esquinas y comprimir en segmentos estables (±14 px)
+    segmentos = []
+    for (tt, cx, cy) in suav:
+        x = int(min(max(cx - cw / 2.0, 0), w - cw))
+        if ch < h:
+            # La cara queda al 35% desde arriba: margen sobre la cabeza
+            y = int(min(max(cy - ch * 0.35, 0), h - ch))
+        else:
+            y = 0
+        if segmentos and abs(x - segmentos[-1][2]) <= 14 and \
+                abs(y - segmentos[-1][3]) <= 14:
+            segmentos[-1] = (segmentos[-1][0], tt + paso, segmentos[-1][2],
+                             segmentos[-1][3])
+        else:
+            segmentos.append((tt, tt + paso, x, y))
+    if segmentos:
+        t0, _t1, x, y = segmentos[-1]
+        segmentos[-1] = (t0, dur, x, y)
+    if log:
+        log(f"  Encuadre 9:16 a pantalla completa: sujeto por "
+            f"{fuente}, ventana {cw}x{ch}, {len(segmentos)} tramo(s) "
+            f"de seguimiento.")
+    return segmentos, cw, ch, fuente
+
+
+# ------------------------------------------------------------------ marca
+def _png_marca_texto(nombre, ruta_png):
+    """
+    Genera un PNG transparente con el NOMBRE del medio en texto limpio
+    (franja oscura semitransparente + letras blancas), con OpenCV
+    (sin dependencias nuevas). Se usa cuando el medio no tiene logo.
+    """
+    import cv2
+    import numpy as np
+    fuente = cv2.FONT_HERSHEY_SIMPLEX
+    escala, grosor = 1.15, 3
+    (tw, th), _base = cv2.getTextSize(nombre, fuente, escala, grosor)
+    pad_x, pad_y = 26, 18
+    ancho, alto = tw + pad_x * 2, th + pad_y * 2
+    img = np.zeros((alto, ancho, 4), dtype=np.uint8)
+    cv2.rectangle(img, (0, 0), (ancho - 1, alto - 1), (0, 0, 0, 150), -1)
+    cv2.putText(img, nombre, (pad_x, pad_y + th), fuente, escala,
+                (255, 255, 255, 255), grosor, cv2.LINE_AA)
+    cv2.imwrite(ruta_png, img)
+    return ruta_png
+
+
+def _preparar_marca(medio, ruta_tmp_dir, log=None):
+    """
+    Devuelve la ruta PNG de la marca del medio (logo real si existe en
+    la carpeta «marcas»; si no, el nombre en texto), o None si el
+    proyecto va «Sin marca».
+    """
+    if not medio or medio == "Sin marca":
+        return None
+    import marcas as marcas_mod
+    logo = marcas_mod.buscar_logo(medio)
+    if logo:
+        if log:
+            log(f"  Marca: logo de {medio} ({os.path.basename(logo)})")
+        return logo
+    ruta = os.path.join(ruta_tmp_dir, "marca-texto.png")
+    _png_marca_texto(medio, ruta)
+    if log:
+        log(f"  Marca: nombre de {medio} en texto (sin logo en la "
+            "carpeta marcas)")
+    return ruta
+
+
+# ------------------------------------------------------------------- corte
+def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
+                usar_nvenc=False, cancel_event=None, log=None, medio=None):
+    """
+    Corta un reel vertical 1080x1920 A PANTALLA COMPLETA: recorte
+    inteligente 9:16 que sigue a la persona (sin fondo difuminado y
+    sin cortar cabezas: la ventana conserva la altura completa) y
+    subtítulos quemados. Si `medio` trae marca, la pone en la esquina
+    superior derecha (logo de la carpeta marcas o el nombre en texto).
+    Verifica el resultado con ffprobe.
+    """
+    inicio = ventana["start"]
+    dur = ventana["end"] - ventana["start"]
+    crear_ass(segmentos, inicio, ruta_ass)
+
+    tray, cw, ch, _fuente = calcular_trayectoria(
+        video, inicio, dur, log=log, cancel_event=cancel_event)
+    con_audio = _tiene_audio(video)
+
+    tray = [(t0, t1, x, y) for (t0, t1, x, y) in tray if t1 - t0 >= 0.05]
+    if not tray:
+        tray = [(0.0, dur, 0, 0)]
+    partes = []
+    for i, (t0, t1, x, y) in enumerate(tray):
+        partes.append(
+            "[0:v]trim=start=%.3f:end=%.3f,setpts=PTS-STARTPTS,"
+            "crop=%d:%d:%d:%d,scale=%d:%d:flags=lanczos[v%d]"
+            % (t0, t1, cw, ch, x, y, ANCHO, ALTO, i))
+        if con_audio:
+            partes.append(
+                "[0:a]atrim=start=%.3f:end=%.3f,asetpts=PTS-STARTPTS[a%d]"
+                % (t0, t1, i))
+    n = len(tray)
+    if con_audio:
+        # concat con audio exige las etiquetas INTERCALADAS: v0 a0 v1 a1…
+        etiquetas = "".join("[v%d][a%d]" % (i, i) for i in range(n))
+        partes.append("%sconcat=n=%d:v=1:a=1[vcat][acat]"
+                      % (etiquetas, n))
+    else:
+        etiquetas_v = "".join("[v%d]" % i for i in range(n))
+        partes.append("%sconcat=n=%d:v=1:a=0[vcat]" % (etiquetas_v, n))
+    partes.append(
+        "[vcat]subtitles='%s',format=yuv420p,"
+        "setparams=range=limited:colorspace=bt709:color_primaries=bt709:"
+        "color_trc=bt709[vpre]" % _ruta_para_filtro(ruta_ass))
+    # Marca del medio en la esquina superior derecha (sin tocar el
+    # encuadre: va ENCIMA del video ya compuesto, ~18 % del ancho).
+    ruta_marca = _preparar_marca(
+        medio, os.path.dirname(os.path.abspath(ruta_ass)), log=log)
+    if ruta_marca:
+        ancho_logo = int(ANCHO * 0.18)
+        partes.append(
+            "[1:v]scale=%d:-1,format=rgba,"
+            "colorchannelmixer=aa=0.85[marca]" % ancho_logo)
+        partes.append("[vpre][marca]overlay=W-w-24:24[v]")
+    else:
+        partes.append("[vpre]null[v]")
+    filtro = ";".join(partes)
+
+    def _cmd(codec):
+        cmd = ["ffmpeg", "-y", "-ss", "%.2f" % inicio, "-i", video]
+        if ruta_marca:
+            cmd += ["-i", ruta_marca]
+        cmd += ["-filter_complex", filtro, "-map", "[v]"] + codec
+        if con_audio:
+            cmd += ["-map", "[acat]", "-c:a", "aac", "-b:a", "128k"]
+        cmd += ["-r", "30", "-color_range", "tv",
+                "-movflags", "+faststart", ruta_salida]
+        return cmd
+
+    if usar_nvenc:
+        try:
+            ejecutar(_cmd(["-c:v", "h264_nvenc", "-preset", "p4",
+                           "-cq", "23"]),
+                     cancel_event=cancel_event, log=log)
+        except Cancelado:
+            raise
+        except RuntimeError:
+            if log:
+                log("  NVENC falló; reintentando con libx264 (CPU)…")
+            ejecutar(_cmd(["-c:v", "libx264", "-preset", "veryfast",
+                           "-crf", "21"]),
+                     cancel_event=cancel_event, log=log)
+    else:
+        ejecutar(_cmd(["-c:v", "libx264", "-preset", "veryfast",
+                       "-crf", "21"]),
+                 cancel_event=cancel_event, log=log)
+
+    # Verificación (lección aprendida: pix_fmt y rango correctos)
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height,pix_fmt,color_range",
+         "-of", "csv=p=0", ruta_salida],
+        capture_output=True, text=True).stdout.strip()
+    partes = [p.strip() for p in out.split(",")]
+    info = {"ffprobe": out}
+    if len(partes) >= 4:
+        info.update({"ancho": int(partes[0]), "alto": int(partes[1]),
+                     "pix_fmt": partes[2], "color_range": partes[3]})
+        if info["ancho"] != ANCHO or info["alto"] != ALTO:
+            raise RuntimeError("El reel no salió en 1080x1920: " + out)
+        if info["pix_fmt"] != "yuv420p":
+            raise RuntimeError("pix_fmt incorrecto (se esperaba yuv420p): " + out)
+        if info["color_range"] != "tv":
+            raise RuntimeError("color_range incorrecto (se esperaba tv): "
+                               + out)
+    return info

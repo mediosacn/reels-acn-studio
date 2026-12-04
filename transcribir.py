@@ -1,0 +1,91 @@
+# -*- coding: utf-8 -*-
+"""
+transcribir.py — Transcripción con faster-whisper.
+
+- Extrae el audio con ffmpeg a WAV 16 kHz mono y lo pasa a Whisper como
+  arreglo numpy (evita el problema conocido de PyAV en algunas máquinas).
+- Usa GPU (CUDA) si está disponible: modelo medium int8, ideal para la
+  RTX 3050 de 4 GB. Si la GPU falla, cae a CPU automáticamente.
+- Idioma: español.
+"""
+import os
+import subprocess
+import wave
+
+import numpy as np
+
+
+def extraer_audio_wav(video, ruta_wav, cancel_event=None, log=None):
+    from clips import ejecutar
+    ejecutar(["ffmpeg", "-y", "-i", video, "-vn", "-ac", "1", "-ar", "16000",
+              "-c:a", "pcm_s16le", ruta_wav],
+             cancel_event=cancel_event, log=log)
+    return ruta_wav
+
+
+def _cargar_wav_numpy(ruta_wav):
+    with wave.open(ruta_wav, "rb") as w:
+        n = w.getnframes()
+        datos = w.readframes(n)
+        canales = w.getnchannels()
+    audio = np.frombuffer(datos, dtype=np.int16).astype(np.float32) / 32768.0
+    if canales > 1:
+        audio = audio.reshape(-1, canales).mean(axis=1)
+    return audio
+
+
+def _cargar_modelo(nombre_modelo, log):
+    from faster_whisper import WhisperModel
+    intentos = [
+        ("cuda", "int8_float16"),
+        ("cuda", "int8"),
+        ("cpu", "int8"),
+    ]
+    ultimo_error = None
+    for device, compute in intentos:
+        try:
+            if log:
+                log(f"Cargando Whisper '{nombre_modelo}' en {device} ({compute})…")
+            modelo = WhisperModel(nombre_modelo, device=device,
+                                  compute_type=compute)
+            if log:
+                log(f"Whisper listo en {device}.")
+            return modelo
+        except Exception as e:  # sin GPU / sin CUDA → siguiente intento
+            ultimo_error = e
+            if log:
+                log(f"  No se pudo en {device}: {e}")
+    raise RuntimeError(f"No se pudo cargar Whisper: {ultimo_error}")
+
+
+def transcribir(video, carpeta_tmp, nombre_modelo="medium",
+                cancel_event=None, log=None, progreso=None):
+    """
+    Devuelve (segmentos, duracion_total) con segmentos
+    [{start, end, text}] de TODO el video.
+    """
+    ruta_wav = os.path.join(carpeta_tmp, "audio.wav")
+    extraer_audio_wav(video, ruta_wav, cancel_event=cancel_event, log=log)
+    audio = _cargar_wav_numpy(ruta_wav)
+    duracion = len(audio) / 16000.0
+
+    modelo = _cargar_modelo(nombre_modelo, log)
+    if log:
+        log("Transcribiendo el video completo (español)…")
+    segmentos_gen, _info = modelo.transcribe(
+        audio, language="es", beam_size=5, vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 500})
+    segmentos = []
+    for s in segmentos_gen:
+        if cancel_event is not None and cancel_event.is_set():
+            from clips import Cancelado
+            raise Cancelado("Cancelado durante la transcripción.")
+        segmentos.append({"start": float(s.start), "end": float(s.end),
+                          "text": (s.text or "").strip()})
+        if progreso and duracion > 0:
+            progreso(min(0.99, s.end / duracion),
+                     "Transcribiendo… %d%%" % int(100 * s.end / duracion))
+    if log:
+        log(f"Transcripción lista: {len(segmentos)} segmentos, "
+            f"{duracion/60:.1f} min de audio.")
+    return segmentos, duracion

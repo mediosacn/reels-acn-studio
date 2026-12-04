@@ -1,0 +1,55 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""
+ReelsACNStudio.spec — PyInstaller onefile para «Reels ACN Studio.exe».
+
+- Un solo archivo .exe, con consola visible (es el registro de la app).
+- Incluye: logos de marcas (marcas/), ffmpeg.exe y ffprobe.exe (bin/,
+  que el workflow descarga antes de compilar) y todas las piezas de
+  faster-whisper / ctranslate2 / av / yt-dlp / cv2 vía collect_all.
+- El modelo Whisper NO va dentro: se descarga solo la primera vez que
+  la app transcribe (necesita internet esa primera vez).
+"""
+from PyInstaller.utils.hooks import collect_all
+
+datas = [("marcas", "marcas")]
+binaries = [("bin/ffmpeg.exe", "bin"), ("bin/ffprobe.exe", "bin")]
+hiddenimports = []
+
+for _pkg in ("faster_whisper", "ctranslate2", "av", "tokenizers",
+             "yt_dlp", "cv2"):
+    try:
+        _d, _b, _h = collect_all(_pkg)
+        datas += _d
+        binaries += _b
+        hiddenimports += _h
+    except Exception as _e:  # si un paquete cambia de nombre, que se sepa
+        print("collect_all falló para %s: %s" % (_pkg, _e))
+
+a = Analysis(
+    ["server.py"],
+    pathex=[],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name="Reels ACN Studio",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=True,
+    disable_windowed_traceback=False,
+)
