@@ -1,0 +1,119 @@
+name: build-exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Bajar el código
+        uses: actions/checkout@v4
+
+      - name: Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias y PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Descargar ffmpeg de Windows (gyan.dev essentials)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-x -Force
+          New-Item -ItemType Directory -Force bin | Out-Null
+          $binDir = Get-ChildItem ffmpeg-x -Recurse -Directory -Filter bin | Select-Object -First 1
+          Copy-Item (Join-Path $binDir.FullName 'ffmpeg.exe') bin/ffmpeg.exe
+          Copy-Item (Join-Path $binDir.FullName 'ffprobe.exe') bin/ffprobe.exe
+          Get-ChildItem bin | Select-Object Name, Length
+
+      - name: Compilar el .exe (PyInstaller onefile)
+        run: pyinstaller --noconfirm --clean ReelsACNStudio.spec
+
+      - name: PRUEBA DE HUMO — el .exe debe responder en 127.0.0.1:8765
+        shell: pwsh
+        run: |
+          $exe = Join-Path (Get-Location) 'dist/Reels ACN Studio.exe'
+          Write-Host "Probando: $exe"
+          $proc = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput smoke-out.txt -RedirectStandardError smoke-err.txt
+          $ok = $false; $detalle = ''
+          foreach ($i in 1..60) {
+            Start-Sleep -Seconds 3
+            try {
+              $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8765' -UseBasicParsing -TimeoutSec 5
+              if ($r.StatusCode -eq 200 -and $r.Content -match 'Reels ACN Studio') {
+                $ok = $true; $detalle = "HTTP 200 y la pagina contiene 'Reels ACN Studio' (intento $i)"
+                break
+              } else {
+                $detalle = "Respuesta inesperada: HTTP $($r.StatusCode)"
+              }
+            } catch {
+              $detalle = "Todavia no responde (intento $i): $($_.Exception.Message)"
+            }
+          }
+          "RESULTADO PRUEBA DE HUMO: $ok" | Out-File smoke-result.txt
+          $detalle | Out-File -Append smoke-result.txt
+          "--- Salida del .exe (smoke-out.txt) ---" | Out-File -Append smoke-result.txt
+          if (Test-Path smoke-out.txt) { Get-Content smoke-out.txt | Out-File -Append smoke-result.txt }
+          "--- Errores del .exe (smoke-err.txt) ---" | Out-File -Append smoke-result.txt
+          if (Test-Path smoke-err.txt) { Get-Content smoke-err.txt | Out-File -Append smoke-result.txt }
+          "--- registro.txt (junto al .exe) ---" | Out-File -Append smoke-result.txt
+          if (Test-Path 'dist/registro.txt') { Get-Content 'dist/registro.txt' | Out-File -Append smoke-result.txt }
+          Get-Content smoke-result.txt
+          Get-Process | Where-Object { $_.ProcessName -like 'Reels ACN Studio*' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          if (-not $ok) { Write-Error "LA PRUEBA DE HUMO FALLO: $detalle"; exit 1 }
+          Write-Host "PRUEBA DE HUMO SUPERADA: $detalle"
+
+      - name: Preparar las notas de la Release con la evidencia
+        if: success()
+        shell: pwsh
+        run: |
+          @(
+            '## Reels ACN Studio v2.1 — archivo unico .exe'
+            ''
+            'Doble clic y la app se abre en tu navegador. Sin instalar nada.'
+            ''
+            '### Evidencia de la prueba de humo (Windows real, GitHub Actions)'
+            ''
+            '```'
+          ) | Out-File release-notes.md
+          Get-Content smoke-result.txt | Out-File -Append release-notes.md
+          '```' | Out-File -Append release-notes.md
+
+      - name: Subir logs de la prueba de humo
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-logs
+          path: |
+            smoke-result.txt
+            smoke-out.txt
+            smoke-err.txt
+          if-no-files-found: ignore
+
+      - name: Subir el .exe como artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reels-ACN-Studio-exe
+          path: 'dist/Reels ACN Studio.exe'
+
+      - name: Publicar la Release v2.1-exe con el .exe
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.1-exe
+          name: 'Reels ACN Studio v2.1 (exe unico)'
+          body_path: release-notes.md
+          files: |
+            dist/Reels ACN Studio.exe
+            smoke-result.txt
