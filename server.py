@@ -14,6 +14,8 @@ Sustituye la ventana Tkinter por una página en el navegador:
   video salen los reels de cada medio elegido en una sola corrida,
   cada medio en su carpeta SalidaReels/<MEDIO>/<proyecto-fecha-hora>/
   y sin sobrescribir nunca los reels de corridas anteriores.
+- v2.5: con varias marcas, cada medio recibe reels de MOMENTOS
+  DISTINTOS del video (no el mismo reel repetido con otro logo).
 - Pensado para el paquete portátil: el .bat arranca este servidor con el
   Python incluido en la carpeta y abre el navegador solo.
 
@@ -290,11 +292,13 @@ https://www.facebook.com/..."></textarea>
     </div>
     <p class="mini">De UN mismo video salen los reels para CADA
     medio elegido en una sola corrida (no hay que repetir el
-    proyecto por marca): cada medio guarda sus reels en su propia
-    carpeta, con su logo (o su nombre) en la esquina y su hashtag
-    en los textos. Si no marcas ninguno, salen «Sin marca». En un
-    live, los reels van saliendo cada tramo, sin esperar a que
-    termine.</p>
+    proyecto por marca), y cada medio recibe reels DIFERENTES:
+    momentos distintos del video, no el mismo reel repetido con
+    otro logo. Cada medio guarda sus reels en su propia
+    carpeta, con su logo (o su nombre) como marca de agua en el
+    centro y su hashtag en los textos. Si no marcas ninguno,
+    salen «Sin marca». En un live, los reels van saliendo cada
+    tramo, sin esperar a que termine.</p>
     <label>📁 Carpeta donde se guardan los reels</label>
     <div class="fila" style="flex-wrap:nowrap; align-items:center">
       <input type="text" id="carpeta_salida">

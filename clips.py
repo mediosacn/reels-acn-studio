@@ -19,9 +19,15 @@ clips.py — Detección de los mejores momentos y corte de reels verticales.
   COMPLETA del video original, así que NUNCA se cortan caras ni
   cabezas por arriba o por abajo. Si OpenCV no está disponible,
   se usa la ventana central (sigue siendo pantalla completa).
-- Multimarca (v2.2): el reel se corta UNA vez como máster limpio
-  (sin marca) y luego aplicar_marca() produce la versión de cada
-  medio con su logo/nombre encima, sin repetir el análisis.
+- Multimarca (v2.2; reels DISTINTOS por marca en v2.5): cada
+  marca corta SU máster limpio de SUS momentos (pipeline.py hace
+  el reparto) y aplicar_marca() le pone su logo/nombre encima,
+  sin repetir el análisis.
+- TARJETA DE VIDEO (v2.5 — pedido de José: lo más rápido
+  posible): TODOS los encodes salen de la función común
+  args_codec()/ejecutar_encode(): h264_nvenc (preset p4) si la
+  codificación de prueba de hay_nvenc() funciona, con respaldo
+  automático a libx264 por reel si NVENC falla en runtime.
 - Subtítulos quemados desde la transcripción del clip.
 - Salida: yuv420p, rango TV, +faststart (verificado con ffprobe).
 """
@@ -104,6 +110,86 @@ def hay_nvenc():
     except Exception:
         _NVENC = False
     return _NVENC
+
+
+_GPU_NOMBRE = None
+
+
+def nombre_gpu():
+    """Nombre de la GPU NVIDIA según nvidia-smi, o None si no hay."""
+    global _GPU_NOMBRE
+    if _GPU_NOMBRE is None:
+        try:
+            r = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name",
+                 "--format=csv,noheader"],
+                capture_output=True, text=True, timeout=15)
+            lineas = (r.stdout or "").strip().splitlines()
+            _GPU_NOMBRE = (lineas[0].strip()
+                           if r.returncode == 0 and lineas else "")
+        except Exception:
+            _GPU_NOMBRE = ""
+    return _GPU_NOMBRE or None
+
+
+def anunciar_modo_gpu(log=None):
+    """
+    Anuncia en el registro el modo de trabajo del proyecto (v2.5 —
+    pedido de José: usar la tarjeta de video lo más posible).
+    Devuelve True si los renders irán por NVENC.
+    """
+    nvenc = hay_nvenc()
+    if log:
+        if nvenc:
+            log(f"🎮 Tarjeta de video detectada: "
+                f"{nombre_gpu() or 'NVIDIA'} — los renders van con "
+                "NVENC (rápido) y la transcripción intentará la "
+                "tarjeta (CUDA).")
+        else:
+            log("⚠️ No se detectó tarjeta de video usable (NVENC): "
+                "todo va con el procesador (CPU), más lento.")
+    return nvenc
+
+
+def args_codec(usar_nvenc):
+    """
+    Función COMÚN de selección de códec de video (v2.5): TODOS los
+    encodes de la app (cortar_reel y aplicar_marca) salen de aquí,
+    para que ningún camino quede en CPU habiendo tarjeta. NVENC con
+    preset rápido p4; si no hay tarjeta, libx264.
+    """
+    if usar_nvenc:
+        return ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23"]
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"]
+
+
+def ejecutar_encode(construir_cmd, usar_nvenc, cancel_event=None,
+                    log=None, que="el reel"):
+    """
+    Ejecuta un encode que construir_cmd(args_codec) arma. Si NVENC
+    falla EN RUNTIME, reintenta ESE encode con CPU (libx264) sin
+    matar el proyecto: el respaldo es por reel (v2.5).
+    La decodificación se deja en CPU a propósito: los filtros de
+    la app (crop, subtítulos, overlay) son de CPU, así que bajar
+    los frames desde la GPU (-hwaccel cuda) no ahorra trabajo y
+    sí añade un punto de fallo; lo que va por la tarjeta es el
+    encode, que es lo pesado.
+    """
+    try:
+        ejecutar(construir_cmd(args_codec(usar_nvenc)),
+                 cancel_event=cancel_event, log=log)
+        return usar_nvenc
+    except Cancelado:
+        raise
+    except RuntimeError:
+        if not usar_nvenc:
+            raise
+        if log:
+            log(f"  NVENC falló en {que}; reintentando con el "
+                "procesador (CPU) solo para este reel…")
+        ejecutar(construir_cmd(args_codec(False)),
+                 cancel_event=cancel_event, log=log)
+        return False
 
 
 # ---------------------------------------------------------------- momentos
@@ -529,24 +615,8 @@ def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
                 "-movflags", "+faststart", ruta_salida]
         return cmd
 
-    if usar_nvenc:
-        try:
-            ejecutar(_cmd(["-c:v", "h264_nvenc", "-preset", "p4",
-                           "-cq", "23"]),
-                     cancel_event=cancel_event, log=log)
-        except Cancelado:
-            raise
-        except RuntimeError:
-            if log:
-                log("  NVENC falló; reintentando con libx264 (CPU)…")
-            ejecutar(_cmd(["-c:v", "libx264", "-preset", "veryfast",
-                           "-crf", "21"]),
-                     cancel_event=cancel_event, log=log)
-    else:
-        ejecutar(_cmd(["-c:v", "libx264", "-preset", "veryfast",
-                       "-crf", "21"]),
-                 cancel_event=cancel_event, log=log)
-
+    ejecutar_encode(_cmd, usar_nvenc, cancel_event=cancel_event,
+                    log=log, que="el corte del reel")
     return _verificar_reel(ruta_salida)
 
 
@@ -612,24 +682,8 @@ def aplicar_marca(video_master, ruta_salida, medio, usar_nvenc=False,
                     ["-c:a", "copy", "-color_range", "tv",
                      "-movflags", "+faststart", ruta_salida])
 
-        if usar_nvenc:
-            try:
-                ejecutar(_cmd(["-c:v", "h264_nvenc", "-preset", "p1",
-                               "-cq", "23"]),
-                         cancel_event=cancel_event, log=log)
-            except Cancelado:
-                raise
-            except RuntimeError:
-                if log:
-                    log("  NVENC falló al poner la marca; reintentando "
-                        "con libx264 (CPU)…")
-                ejecutar(_cmd(["-c:v", "libx264", "-preset", "veryfast",
-                               "-crf", "21"]),
-                         cancel_event=cancel_event, log=log)
-        else:
-            ejecutar(_cmd(["-c:v", "libx264", "-preset", "veryfast",
-                           "-crf", "21"]),
-                     cancel_event=cancel_event, log=log)
+        ejecutar_encode(_cmd, usar_nvenc, cancel_event=cancel_event,
+                        log=log, que="la puesta de la marca")
         return _verificar_reel(ruta_salida)
     finally:
         shutil.rmtree(carpeta_tmp, ignore_errors=True)

@@ -36,6 +36,10 @@ def _cargar_wav_numpy(ruta_wav):
 
 def _cargar_modelo(nombre_modelo, log):
     from faster_whisper import WhisperModel
+    # Tarjeta primero (v2.5 — pedido de José: usar la GPU lo más
+    # posible): CUDA con int8_float16, el tipo que cabe en los
+    # 4 GB de VRAM de su RTX 3050 con el modelo medium; respaldo
+    # limpio a CPU si no hay tarjeta o el driver falla.
     intentos = [
         ("cuda", "int8_float16"),
         ("cuda", "int8"),
@@ -50,6 +54,13 @@ def _cargar_modelo(nombre_modelo, log):
                                   compute_type=compute)
             if log:
                 log(f"Whisper listo en {device}.")
+                if device == "cuda":
+                    log("🎮 Transcribiendo con tarjeta de video "
+                        "(CUDA): va rápido.")
+                else:
+                    log("🐢 Transcribiendo con procesador (CPU), "
+                        "más lento: no se pudo usar la tarjeta "
+                        "de video.")
             return modelo
         except Exception as e:  # sin GPU / sin CUDA → siguiente intento
             ultimo_error = e

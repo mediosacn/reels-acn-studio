@@ -9,10 +9,16 @@ VIDEO NORMAL (o live ya terminado):
   4. Cortar los reels verticales 1080x1920 A PANTALLA COMPLETA 9:16
      (encuadre FIJO centrado en la persona; ver clips.py) con
      subtítulos quemados: UNA vez como máster limpio por clip.
-  5. MULTIMARCA (v2.2): de cada máster sale la versión de CADA medio
-     elegido (logo/nombre encima, re-encode rápido), cada una en su
-     carpeta SalidaReels/<MEDIO>/<proyecto-fecha-hora>/ con sus
-     textos.txt / textos.json (quinto hashtag = el de esa marca).
+  5. MULTIMARCA (v2.2; REELS DISTINTOS en v2.5): cada medio elegido
+     recibe sus propios reels de MOMENTOS DIFERENTES del video
+     (pool de C×B momentos repartidos en round-robin por ranking;
+     ya NO es el mismo reel repetido con otro logo). Cada marca
+     corta su máster de sus momentos, con su logo/nombre encima,
+     en su carpeta SalidaReels/<MEDIO>/<proyecto-fecha-hora>/ y
+     con sus textos.txt / textos.json generados desde SUS momentos
+     (quinto hashtag = el de esa marca). Si el video no tiene
+     suficientes momentos distintos, se completa reutilizando los
+     mejores y queda avisado en el registro.
   6. Borrar el video original y los temporales.
 
 NUNCA SOBRESCRIBIR (v2.2 — bug corregido): cada corrida crea su
@@ -366,18 +372,35 @@ def _generar_reels(video, carpetas, carpeta_tmp, n_clips,
                    cancel_event=None, log=None, progreso=None,
                    etiqueta=""):
     """
-    Transcribe `video` UNA vez, elige sus mejores momentos UNA vez y
-    genera los reels de TODOS los medios de `carpetas`
-    (dict medio -> carpeta de esa marca en esta corrida):
-    por cada momento corta un MÁSTER limpio (sin marca) y de él
-    produce la versión de cada medio con aplicar_marca() (re-encode
-    rápido; «Sin marca» es copia directa). Los resultados se
-    acumulan en resultados_por_medio (dict medio -> lista),
-    CONTINUANDO la numeración de cada medio según lo ya acumulado
-    y sin pisar nunca un archivo existente (clave para el live en
-    tramos y para la defensa anti-sobrescritura).
-    Devuelve cuántas versiones de reel nuevas generó (sumando
-    medios).
+    Transcribe `video` UNA vez y genera los reels de TODOS los
+    medios de `carpetas` (dict medio -> carpeta de esa marca en
+    esta corrida).
+
+    REELS DISTINTOS POR MARCA (v2.5 — pedido de José: «un reel
+    nuevo por cada marca seleccionada, no puede ser el mismo»):
+    con B marcas y C clips por proyecto se necesitan C×B momentos
+    DIFERENTES. El detector devuelve un pool amplio de candidatos
+    (C×B con margen, ordenados de mejor a peor puntuación) y los
+    momentos se REPARTEN entre las marcas en round-robin por
+    ranking (marca 1: rangos 1, B+1, 2B+1…; marca 2: rangos 2,
+    B+2…), así cada marca recibe C momentos PROPIOS y la calidad
+    queda repartida. Cada marca corta SU máster de SUS momentos
+    (los másters se cachean por momento solo para el relleno) y
+    genera sus textos desde la transcripción de SUS momentos.
+    Con UNA sola marca el comportamiento es el de siempre: los
+    C mejores momentos.
+
+    Si el pool no alcanza para C×B (video corto o con pocos
+    momentos cortables), se completa reutilizando los mejores
+    momentos y queda constancia clara en el registro; el proyecto
+    NUNCA falla por eso.
+
+    Los resultados se acumulan en resultados_por_medio
+    (dict medio -> lista), CONTINUANDO la numeración de cada medio
+    según lo ya acumulado y sin pisar nunca un archivo existente
+    (clave para el live en tramos y para la defensa
+    anti-sobrescritura). Devuelve cuántos reels nuevos generó
+    (sumando medios).
     """
     log = log or (lambda m: print(m))
     dur_total = clips_mod.duracion_video(video)
@@ -386,40 +409,92 @@ def _generar_reels(video, carpetas, carpeta_tmp, n_clips,
         video, carpeta_tmp, nombre_modelo=modelo,
         cancel_event=cancel_event, log=log,
         progreso=(lambda f, m: progreso(f, m)) if progreso else None)
-    momentos = clips_mod.detectar_momentos(segmentos, dur_total,
-                                           n_clips, duracion_clip)
-    if not momentos:
+    medios_lista = list(carpetas.keys())
+    n_marcas = len(medios_lista)
+    necesarios = n_clips * n_marcas
+    if n_marcas > 1:
+        # Pool con margen sobre C×B (el detector puede descartar
+        # ventanas por solape al ir pidiendo más).
+        pool_objetivo = necesarios + max(2, necesarios // 2)
+    else:
+        pool_objetivo = necesarios
+    pool = clips_mod.detectar_momentos(segmentos, dur_total,
+                                       pool_objetivo, duracion_clip)
+    if not pool:
         log(f"  {etiqueta}Sin momentos cortables en este video/tramo.")
         return 0
+
+    # -------- Reparto round-robin por ranking entre las marcas ----
+    asignados = {m: [] for m in medios_lista}
+    for rango, momento in enumerate(pool):
+        medio = medios_lista[rango % n_marcas]
+        if len(asignados[medio]) < n_clips:
+            asignados[medio].append(momento)
+    if n_marcas > 1:
+        if len(pool) >= necesarios:
+            log(f"  {etiqueta}Reparto multimarca: {len(pool)} "
+                f"momentos distintos en el pool; cada una de las "
+                f"{n_marcas} marcas recibe {n_clips} momento(s) "
+                f"PROPIOS (ningún reel se repite entre marcas).")
+        else:
+            log(f"  ⚠️ {etiqueta}El video no tuvo suficientes "
+                f"momentos distintos: se necesitaban {necesarios} "
+                f"({n_clips} por marca × {n_marcas} marcas) y solo "
+                f"hubo {len(pool)}; algunos reels se repiten entre "
+                f"marcas.")
+            # Relleno: cada marca se completa con los mejores
+            # momentos del pool que ELLA no tenga ya (nunca se
+            # duplica un momento dentro de la misma marca).
+            for medio in medios_lista:
+                propios = {(m["start"], m["end"])
+                           for m in asignados[medio]}
+                for momento in pool:
+                    if len(asignados[medio]) >= n_clips:
+                        break
+                    clave = (momento["start"], momento["end"])
+                    if clave not in propios:
+                        asignados[medio].append(momento)
+                        propios.add(clave)
+        for medio in medios_lista:
+            rangos = ", ".join(
+                f"{m['start']:.0f}s–{m['end']:.0f}s"
+                for m in asignados[medio])
+            log(f"  {etiqueta}{medio}: {len(asignados[medio])} "
+                f"momento(s) propios → {rangos}")
+
     nvenc = clips_mod.hay_nvenc()
     log("Render: " + ("NVENC (tarjeta NVIDIA)" if nvenc
                       else "CPU (libx264)"))
     carpeta_masters = os.path.join(carpeta_tmp, "masters")
     os.makedirs(carpeta_masters, exist_ok=True)
+    masters = {}   # (start, end) -> ruta del máster ya cortado
     nuevos = 0
-    for i_master, momento in enumerate(momentos, start=1):
-        if cancel_event is not None and cancel_event.is_set():
-            raise Cancelado("Cancelado por el usuario.")
-        segs_clip = [s for s in segmentos
-                     if s["end"] > momento["start"]
-                     and s["start"] < momento["end"]]
-        log(f"Cortando máster {i_master} {etiqueta}"
-            f"({momento['start']:.0f}s–{momento['end']:.0f}s) "
-            f"para {len(carpetas)} marca(s)…")
-        ruta_master = os.path.join(carpeta_masters,
-                                   f"master-{i_master:02d}.mp4")
-        ruta_ass = os.path.join(carpeta_tmp,
-                                f"master-{i_master:02d}.ass")
-        clips_mod.cortar_reel(
-            video, momento, segs_clip, ruta_master, ruta_ass,
-            usar_nvenc=nvenc, cancel_event=cancel_event, log=log,
-            medio=None)
-        for medio, carpeta_proyecto in carpetas.items():
+    for medio, carpeta_proyecto in carpetas.items():
+        for momento in asignados[medio]:
+            if cancel_event is not None and cancel_event.is_set():
+                raise Cancelado("Cancelado por el usuario.")
+            clave = (momento["start"], momento["end"])
+            if clave not in masters:
+                i_master = len(masters) + 1
+                segs_clip = [s for s in segmentos
+                             if s["end"] > momento["start"]
+                             and s["start"] < momento["end"]]
+                log(f"Cortando máster {i_master} {etiqueta}"
+                    f"({momento['start']:.0f}s–{momento['end']:.0f}s)…")
+                ruta_master = os.path.join(
+                    carpeta_masters, f"master-{i_master:02d}.mp4")
+                ruta_ass = os.path.join(
+                    carpeta_tmp, f"master-{i_master:02d}.ass")
+                clips_mod.cortar_reel(
+                    video, momento, segs_clip, ruta_master, ruta_ass,
+                    usar_nvenc=nvenc, cancel_event=cancel_event,
+                    log=log, medio=None)
+                masters[clave] = ruta_master
             numero, ruta_reel = _ruta_reel_libre(
                 carpeta_proyecto,
                 len(resultados_por_medio[medio]) + 1)
             info_reel = clips_mod.aplicar_marca(
-                ruta_master, ruta_reel, medio, usar_nvenc=nvenc,
+                masters[clave], ruta_reel, medio, usar_nvenc=nvenc,
                 cancel_event=cancel_event, log=log)
             datos = textos_mod.generar_textos(momento["texto"], "",
                                               numero, medio=medio)
@@ -468,6 +543,7 @@ def procesar_proyecto(url=None, archivo=None, n_clips=5, duracion_clip=59,
                 cancel_event=cancel_event, log=log, progreso=progreso,
                 medios=lista_medios)
 
+    clips_mod.anunciar_modo_gpu(log)
     carpeta_tmp = tempfile.mkdtemp(prefix="reels-acn-")
     try:
         progreso(0.02, "Obteniendo el video completo…")
@@ -489,7 +565,8 @@ def procesar_proyecto(url=None, archivo=None, n_clips=5, duracion_clip=59,
         if len(lista_medios) > 1:
             log(f"Multimarca: saldrán reels para {len(lista_medios)} "
                 f"medios de una sola corrida: "
-                f"{', '.join(lista_medios)}.")
+                f"{', '.join(lista_medios)}. Cada medio recibirá "
+                f"reels de momentos DISTINTOS del video (v2.5).")
 
         sello = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
         carpetas = {m: _carpeta_proyecto(carpeta_salida, titulo,
@@ -559,6 +636,7 @@ def procesar_proyecto_live(url, info=None, n_clips=5, duracion_clip=59,
                                  int(seg_tramo // duracion_clip) or 1))
     titulo = (info or {}).get("title") or "live"
     lista_medios = _normalizar_medios(medios, medio)
+    clips_mod.anunciar_modo_gpu(log)
     sello = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
     carpetas = {m: _carpeta_proyecto(carpeta_salida, titulo, medio=m,
                                      sello=sello)
@@ -809,7 +887,8 @@ def main():
     ap.add_argument("--medios", default=None,
                     help="VARIOS medios separados por comas "
                          "(multimarca): de una sola corrida salen los "
-                         "reels de cada medio, cada uno en su carpeta. "
+                         "reels de cada medio, cada uno en su carpeta "
+                         "y de MOMENTOS DISTINTOS del video (v2.5). "
                          "Ej.: '@MediosACN,Diario Libertad,TeleMacro'")
     ap.add_argument("--live-simulado", action="store_true",
                     help="PRUEBAS: tratar --archivo como un live que "

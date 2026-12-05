@@ -3,6 +3,17 @@
   Lee esto completo antes de usarla. Está en palabras simples.
 ============================================================
 
+NOVEDADES DE LA v2.5
+--------------------
+* REELS DISTINTOS POR MARCA: si marcas varios medios,
+  cada medio recibe reels de MOMENTOS DIFERENTES del
+  video (un reel nuevo por cada marca, no el mismo reel
+  repetido con otro logo), con sus propios títulos y
+  textos sacados de SUS momentos. Si el video es muy
+  corto y no tiene suficientes momentos distintos,
+  algunos reels pueden repetirse entre marcas y la app
+  lo avisa en el registro.
+
 NOVEDADES DE LA v2.2
 --------------------
 * NUNCA se borran reels viejos: cada vez que mandas a
@@ -127,6 +138,17 @@ tapar a la persona).
 Si un día quieres cambiar un logo, avísanos y se genera
 una versión nueva del .exe con el logo nuevo.
 
+TARJETA DE VIDEO (VELOCIDAD)
+----------------------------
+La app usa tu tarjeta de video NVIDIA todo lo que puede
+para ir rápido: la transcripción (el «oído») trabaja con
+la tarjeta (CUDA) y los videos se renderizan con NVENC.
+Al empezar cada proyecto, el registro te lo confirma:
+«🎮 Tarjeta de video detectada: …». Si un día la tarjeta
+fallara, la app sigue con el procesador (CPU), más
+lento, y también lo avisa en el registro: nunca se
+detiene por eso.
+
 SI YOUTUBE BLOQUEA UN VIDEO
 ---------------------------
 A veces YouTube pide confirmar que «no eres un robot»
@@ -158,5 +180,5 @@ a punta, la velocidad con tu tarjeta NVIDIA y un live
 real. Eso solo se puede probar en tu máquina.
 
 ============================================================
-  Reels ACN Studio v2.4 — Hecho para Medios ACN
+  Reels ACN Studio v2.5 — Hecho para Medios ACN
 ============================================================
