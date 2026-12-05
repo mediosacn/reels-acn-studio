@@ -121,8 +121,23 @@ videos de los links que pegues.
 LA MARCA DE CADA MEDIO
 ----------------------
 Los logos de tus 14 medios ya vienen DENTRO del .exe.
+La marca sale como MARCA DE AGUA EN EL CENTRO de la
+pantalla (en el medio del reel, semitransparente, sin
+tapar a la persona).
 Si un día quieres cambiar un logo, avísanos y se genera
 una versión nueva del .exe con el logo nuevo.
+
+SI YOUTUBE BLOQUEA UN VIDEO
+---------------------------
+A veces YouTube pide confirmar que «no eres un robot»
+y bloquea la descarga normal. La app ya lo intenta sola
+de varias maneras: con otros reproductores de YouTube y
+usando la sesión de tu navegador (Chrome, Edge, Firefox
+o Brave), sin que tengas que hacer nada.
+Si un video se sigue resistiendo, puedes dejar un
+archivo «cookies.txt» (las cookies de youtube.com
+exportadas desde tu navegador) en la MISMA carpeta donde
+está el .exe, y la app lo usa sola en el próximo intento.
 
 SI ALGO FALLA
 -------------
@@ -143,5 +158,5 @@ a punta, la velocidad con tu tarjeta NVIDIA y un live
 real. Eso solo se puede probar en tu máquina.
 
 ============================================================
-  Reels ACN Studio v2.2 — Hecho para Medios ACN
+  Reels ACN Studio v2.4 — Hecho para Medios ACN
 ============================================================

@@ -102,15 +102,110 @@ def _yt_dlp_base():
             "--no-warnings", "--retries", "3"]
 
 
+# ------------------------------------- descarga: cadena de estrategias
+# v2.4 (error real en la PC de José): YouTube a veces responde
+# «Sign in to confirm you're not a bot» y la descarga normal muere.
+# Se prueba una CADENA de estrategias en orden hasta que una sirva,
+# registrando en el log cuál funcionó; el detalle técnico queda en
+# el registro y el usuario solo ve un mensaje claro en español.
+
+def _es_youtube(url):
+    u = (url or "").lower()
+    return "youtube.com" in u or "youtu.be" in u
+
+
+def _ruta_cookies_txt():
+    """cookies.txt junto al programa (.exe) o junto a pipeline.py."""
+    if getattr(sys, "frozen", False):
+        base = os.path.dirname(os.path.abspath(sys.executable))
+    else:
+        base = os.path.dirname(os.path.abspath(__file__))
+    ruta = os.path.join(base, "cookies.txt")
+    return ruta if os.path.isfile(ruta) else None
+
+
+def _estrategias_descarga(url):
+    """
+    Estrategias para leer/descargar con yt-dlp, en orden:
+    1) normal; 2) clientes alternativos de YouTube (solo YouTube);
+    3) cookies del navegador del usuario (chrome, edge, firefox,
+    brave); 4) cookies.txt junto al programa, si existe.
+    Devuelve [(nombre legible, argumentos extra), …].
+    """
+    estrategias = [("descarga normal", [])]
+    if _es_youtube(url):
+        for cliente in ("android_vr", "tv", "ios"):
+            estrategias.append((
+                f"cliente alternativo de YouTube ({cliente})",
+                ["--extractor-args",
+                 f"youtube:player_client={cliente}"]))
+    for navegador in ("chrome", "edge", "firefox", "brave"):
+        estrategias.append((
+            f"cookies del navegador ({navegador})",
+            ["--cookies-from-browser", navegador]))
+    ruta_cookies = _ruta_cookies_txt()
+    if ruta_cookies:
+        estrategias.append((
+            "archivo cookies.txt junto al programa",
+            ["--cookies", ruta_cookies]))
+    return estrategias
+
+
+def _ejecutar_con_estrategias(url, funcion, log=None, que="descargar"):
+    """
+    Corre funcion(argumentos_extra) probando la cadena de estrategias
+    hasta que una funcione; el log dice cuál sirvió. Si TODAS fallan
+    y fue el bloqueo «Sign in to confirm…», lanza un mensaje claro en
+    español (el detalle técnico solo va al registro).
+    """
+    ultimo_detalle = ""
+    hubo_bloqueo_bot = False
+    for nombre, extra in _estrategias_descarga(url):
+        if log:
+            log(f"  Probando estrategia: {nombre}…")
+        try:
+            resultado = funcion(extra)
+        except clips_mod.Cancelado:
+            raise
+        except Exception as e:  # noqa: BLE001 - se prueba la siguiente
+            ultimo_detalle = str(e)
+            if ("Sign in to confirm" in ultimo_detalle
+                    or "not a bot" in ultimo_detalle):
+                hubo_bloqueo_bot = True
+            if log:
+                log(f"  La estrategia «{nombre}» no funcionó: "
+                    + ultimo_detalle[-400:].replace("\n", " "))
+            continue
+        if log:
+            log(f"  Estrategia que funcionó: {nombre}.")
+        return resultado
+    if hubo_bloqueo_bot:
+        if log:
+            log("  Detalle técnico del bloqueo de YouTube: "
+                + ultimo_detalle[-800:])
+        raise RuntimeError(
+            "YouTube bloqueó la descarga de este video incluso usando "
+            "tu sesión del navegador. Abre el video en tu navegador "
+            "para confirmar que se ve; si sigue fallando, deja un "
+            "archivo cookies.txt junto al programa (ver el LEEME) y "
+            "vuelve a intentarlo.")
+    raise RuntimeError(
+        f"No se pudo {que} con ninguna estrategia. "
+        "Detalle: " + ultimo_detalle[-400:])
+
+
 def info_remota(url, log=None):
     """Metadatos del link (título, si es live, duración)."""
-    cmd = _yt_dlp_base() + ["--dump-single-json", url]
-    out = subprocess.run(cmd, capture_output=True, text=True,
-                         encoding="utf-8", errors="replace", timeout=180)
-    if out.returncode != 0:
-        raise RuntimeError("yt-dlp no pudo leer el link:\n" +
-                           (out.stderr or out.stdout)[-1500:])
-    return json.loads(out.stdout)
+    def _intento(extra):
+        cmd = _yt_dlp_base() + extra + ["--dump-single-json", url]
+        out = subprocess.run(cmd, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace",
+                             timeout=180)
+        if out.returncode != 0:
+            raise RuntimeError((out.stderr or out.stdout)[-1500:])
+        return json.loads(out.stdout)
+    return _ejecutar_con_estrategias(url, _intento, log=log,
+                                      que="leer el link")
 
 
 def es_live(info):
@@ -127,15 +222,29 @@ def descargar(url, carpeta_tmp, info=None, cancel_event=None, log=None):
     if info is None:
         info = info_remota(url, log=log)
     plantilla = os.path.join(carpeta_tmp, "original.%(ext)s")
-    cmd = _yt_dlp_base() + [
-        "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
-        "--merge-output-format", "mp4",
-        "-o", plantilla, url,
-    ]
-    clips_mod.ejecutar(cmd, cancel_event=cancel_event, log=log)
-    video = _buscar_video(carpeta_tmp)
-    if not video:
-        raise RuntimeError("La descarga terminó pero no se encontró el video.")
+
+    def _intento(extra):
+        # Limpia restos de un intento anterior (archivos .part, etc.)
+        for nombre in os.listdir(carpeta_tmp):
+            if nombre.startswith("original."):
+                try:
+                    os.remove(os.path.join(carpeta_tmp, nombre))
+                except OSError:
+                    pass
+        cmd = _yt_dlp_base() + extra + [
+            "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
+            "--merge-output-format", "mp4",
+            "-o", plantilla, url,
+        ]
+        clips_mod.ejecutar(cmd, cancel_event=cancel_event, log=log)
+        video = _buscar_video(carpeta_tmp)
+        if not video:
+            raise RuntimeError(
+                "La descarga terminó pero no se encontró el video.")
+        return video
+
+    video = _ejecutar_con_estrategias(url, _intento, log=log,
+                                      que="descargar el video")
     return video, info
 
 

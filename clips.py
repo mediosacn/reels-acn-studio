@@ -463,8 +463,8 @@ def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
     Corta un reel vertical 1080x1920 A PANTALLA COMPLETA: encuadre
     9:16 FIJO centrado en la persona (sin fondo difuminado, sin paneo
     y sin cortar cabezas: la ventana conserva la altura completa) y
-    subtítulos quemados. Si `medio` trae marca, la pone en la esquina
-    superior derecha (logo de la carpeta marcas o el nombre en
+    subtítulos quemados. Si `medio` trae marca, la pone como marca
+    de agua en el CENTRO (logo de la carpeta marcas o el nombre en
     texto); en el flujo multimarca se llama con medio=None para el
     máster limpio y la marca se aplica después con aplicar_marca().
     Verifica el resultado con ffprobe.
@@ -503,16 +503,17 @@ def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
         "[vcat]subtitles='%s',format=yuv420p,"
         "setparams=range=limited:colorspace=bt709:color_primaries=bt709:"
         "color_trc=bt709[vpre]" % _ruta_para_filtro(ruta_ass))
-    # Marca del medio en la esquina superior derecha (sin tocar el
-    # encuadre: va ENCIMA del video ya compuesto, ~18 % del ancho).
+    # Marca del medio como marca de agua EN EL CENTRO (v2.4, pedido
+    # de José; sin tocar el encuadre: va ENCIMA del video ya
+    # compuesto, ~38 % del ancho y opacidad ~0.75).
     ruta_marca = _preparar_marca(
         medio, os.path.dirname(os.path.abspath(ruta_ass)), log=log)
     if ruta_marca:
-        ancho_logo = int(ANCHO * 0.18)
+        ancho_logo = int(ANCHO * 0.38)
         partes.append(
             "[1:v]scale=%d:-1,format=rgba,"
-            "colorchannelmixer=aa=0.85[marca]" % ancho_logo)
-        partes.append("[vpre][marca]overlay=W-w-24:24[v]")
+            "colorchannelmixer=aa=0.75[marca]" % ancho_logo)
+        partes.append("[vpre][marca]overlay=(W-w)/2:(H-h)/2[v]")
     else:
         partes.append("[vpre]null[v]")
     filtro = ";".join(partes)
@@ -576,9 +577,12 @@ def aplicar_marca(video_master, ruta_salida, medio, usar_nvenc=False,
     """
     MULTIMARCA (v2.2): produce la versión de UN medio a partir del
     reel MÁSTER limpio (ya cortado, con subtítulos y encuadre fijo),
-    poniendo encima su logo (carpeta «marcas») o su nombre en texto,
-    en la esquina superior derecha. Es un re-encode rápido: no se
-    repite descarga, transcripción ni detección de momentos.
+    poniendo encima su logo (carpeta «marcas») o su nombre en texto.
+    v2.4 (pedido de José): la marca va como MARCA DE AGUA EN EL
+    CENTRO de la pantalla (centrada horizontal y verticalmente),
+    ~38 % del ancho y opacidad ~0.75, para que se vea la marca sin
+    tapar a la persona. Es un re-encode rápido: no se repite
+    descarga, transcripción ni detección de momentos.
     Si el medio es «Sin marca», la versión es una copia directa del
     máster (sin re-encode). Verifica el resultado con ffprobe.
     """
@@ -593,11 +597,11 @@ def aplicar_marca(video_master, ruta_salida, medio, usar_nvenc=False,
         if not ruta_marca:
             shutil.copy2(video_master, ruta_salida)
             return _verificar_reel(ruta_salida)
-        ancho_logo = int(ANCHO * 0.18)
+        ancho_logo = int(ANCHO * 0.38)
         filtro = (
             "[1:v]scale=%d:-1,format=rgba,"
-            "colorchannelmixer=aa=0.85[marca];"
-            "[0:v][marca]overlay=W-w-24:24,format=yuv420p,"
+            "colorchannelmixer=aa=0.75[marca];"
+            "[0:v][marca]overlay=(W-w)/2:(H-h)/2,format=yuv420p,"
             "setparams=range=limited:colorspace=bt709:"
             "color_primaries=bt709:color_trc=bt709[v]" % ancho_logo)
 
