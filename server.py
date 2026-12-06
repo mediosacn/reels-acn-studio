@@ -16,6 +16,12 @@ Sustituye la ventana Tkinter por una página en el navegador:
   y sin sobrescribir nunca los reels de corridas anteriores.
 - v2.5: con varias marcas, cada medio recibe reels de MOMENTOS
   DISTINTOS del video (no el mismo reel repetido con otro logo).
+- v2.6: autorreparación (cadena de descarga ampliada con
+  impersonación de Chrome y segunda vuelta tras esperar 60 s;
+  si descargar es imposible, se GRABA el flujo; el live graba
+  con las estrategias de desbloqueo) y botón «Borrar archivos
+  descargados» que vacía las carpetas completas de la carpeta de
+  trabajo «Trabajo», sin tocar jamás la salida de reels.
 - Pensado para el paquete portátil: el .bat arranca este servidor con el
   Python incluido en la carpeta y abre el navegador solo.
 
@@ -26,6 +32,7 @@ import argparse
 import collections
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -59,6 +66,15 @@ for _carpeta_bin in (os.path.join(RECURSOS, "bin"),
             os.environ.get("PATH", "")
 
 SALIDA_DEFECTO = os.path.join(DIR_BASE, "SalidaReels")
+# Carpeta de trabajo/descargas (v2.6): aquí viven las carpetas que
+# la app genera con los videos descargados o grabados y los restos
+# temporales de cada proyecto. El botón «Borrar archivos
+# descargados» borra esas carpetas COMPLETAS (todo su árbol) hasta
+# dejar esta carpeta vacía; la carpeta de SALIDA con los reels
+# terminados NUNCA se toca desde ese botón.
+DIR_TRABAJO = os.environ.get("REELS_DIR_TRABAJO") or \
+    os.path.join(DIR_BASE, "Trabajo")
+os.environ["REELS_DIR_TRABAJO"] = DIR_TRABAJO
 ARCHIVO_REGISTRO = os.path.join(DIR_BASE, "registro.txt")
 PUERTO_DEFECTO = 8765
 
@@ -91,6 +107,59 @@ def _progreso_de(proyecto):
     def _prog(fraccion, mensaje=""):
         proyecto["mensaje"] = mensaje or proyecto["mensaje"]
     return _prog
+
+
+def _tamano_carpeta(ruta):
+    """Bytes totales de una carpeta y todo lo que contiene."""
+    total = 0
+    for base, _dirs, archivos in os.walk(ruta):
+        for nombre in archivos:
+            try:
+                total += os.path.getsize(os.path.join(base, nombre))
+            except OSError:
+                pass
+    return total
+
+
+def _humano(nbytes):
+    """Tamaño legible: «0 B», «12.3 MB», «1.8 GB»…"""
+    n = float(nbytes or 0)
+    for unidad in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unidad == "TB":
+            return f"{n:.0f} {unidad}" if unidad == "B" \
+                else f"{n:.1f} {unidad}"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+def _vaciar_carpeta_trabajo():
+    """
+    Borra LAS CARPETAS COMPLETAS generadas en la carpeta de
+    trabajo/descargas (v2.6, aclaración de José: «borra las
+    carpetas completas, con todos los archivos»): cada elemento de
+    la carpeta de trabajo — carpeta de proyecto con su video
+    descargado/grabado y restos, o archivo suelto — se elimina con
+    TODO su árbol, hasta dejar la carpeta vacía (se recrea limpia
+    si hiciera falta). No borra archivos sueltos uno a uno dentro
+    de las carpetas de salida: esta función SOLO actúa sobre
+    DIR_TRABAJO, nunca sobre la carpeta de reels terminados.
+    Devuelve (bytes_liberados, nombres_que_no_se_pudieron_borrar).
+    """
+    os.makedirs(DIR_TRABAJO, exist_ok=True)
+    antes = _tamano_carpeta(DIR_TRABAJO)
+    saltados = []
+    for nombre in os.listdir(DIR_TRABAJO):
+        ruta = os.path.join(DIR_TRABAJO, nombre)
+        try:
+            if os.path.isdir(ruta) and not os.path.islink(ruta):
+                shutil.rmtree(ruta)
+            else:
+                os.remove(ruta)
+        except OSError:
+            saltados.append(nombre)
+    os.makedirs(DIR_TRABAJO, exist_ok=True)
+    despues = _tamano_carpeta(DIR_TRABAJO)
+    return max(0, antes - despues), saltados
 
 
 def _trabajador():
@@ -324,9 +393,14 @@ https://www.facebook.com/..."></textarea>
       <button class="gris" id="btn_detener">■ Detener</button>
       <button class="normal" id="btn_carpeta">📂 Abrir carpeta de reels</button>
       <button class="gris" id="btn_limpiar">🧹 Limpiar terminados</button>
+      <button class="gris" id="btn_borrar_descargas">🗑 Borrar archivos descargados</button>
     </div>
     <p class="mini">«Quitar» y «Limpiar terminados» SOLO limpian esta
     lista: NO borran los archivos de reels ya guardados en tu disco.</p>
+    <p class="mini">«Borrar archivos descargados» elimina las
+    CARPETAS COMPLETAS de los videos descargados o grabados y los
+    restos temporales de los proyectos, para liberar espacio.
+    NUNCA toca tus reels terminados de la carpeta de salida.</p>
     <p class="mini" id="salida"></p>
   </div>
   </main>
@@ -372,6 +446,21 @@ $('btn_usar_carpeta').onclick = async () => {
 $('btn_limpiar').onclick = async () => {
   await api('/api/limpiar', {}); refrescar();
 };
+$('btn_borrar_descargas').onclick = async () => {
+  const e = await api('/api/estado');
+  if (e.procesando) {
+    alert('Hay un proyecto trabajando ahora mismo; ' +
+          'espera a que termine para borrar las descargas.');
+    return;
+  }
+  if (!confirm('Se borrarán TODAS las carpetas de los videos ' +
+      'descargados o grabados y sus restos temporales, y se ' +
+      'liberarán ' + (e.descargas_humano || '0 B') +
+      '. Tus reels terminados NO se tocan. ¿Seguro?')) { return; }
+  const r = await api('/api/borrar-descargas', {});
+  if (r.error) { alert(r.error); }
+  refrescar();
+};
 async function quitarProyecto(id) {
   await api('/api/quitar', {id}); refrescar();
 }
@@ -388,6 +477,10 @@ async function refrescar() {
       $('carpeta_salida').value = e.salida;
     }
     $('btn_procesar').disabled = e.procesando;
+    $('btn_borrar_descargas').disabled = e.procesando;
+    $('btn_borrar_descargas').textContent =
+      '🗑 Borrar archivos descargados (' +
+      (e.descargas_humano || '0 B') + ')';
     const tb = $('tabla');
     if (!e.proyectos.length) {
       tb.innerHTML = '<tr><td colspan="6" class="mini">' +
@@ -450,12 +543,15 @@ class Manejador(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(cuerpo)
         elif self.path == "/api/estado":
+            tam_descargas = _tamano_carpeta(DIR_TRABAJO)
             with _lock:
                 self._json({
                     "proyectos": [dict(p) for p in _proyectos],
                     "log": list(_log),
                     "procesando": _estado["procesando"],
                     "salida": _estado["salida"],
+                    "descargas_bytes": tam_descargas,
+                    "descargas_humano": _humano(tam_descargas),
                 })
         else:
             self._json({"error": "no encontrado"}, 404)
@@ -565,6 +661,32 @@ class Manejador(BaseHTTPRequestHandler):
                       "quitado(s). Los reels guardados en el disco "
                       "NO se borran.")
             self._json({"ok": True, "quitados": quitados})
+        elif self.path == "/api/borrar-descargas":
+            # Borrar archivos descargados (v2.6): borra las
+            # CARPETAS COMPLETAS de descargas/grabaciones que la
+            # app generó en su carpeta de trabajo (con todos sus
+            # archivos), hasta dejarla vacía. La carpeta de salida
+            # con los reels terminados NUNCA se toca. Si hay un
+            # proyecto trabajando, no se borra nada (sus archivos
+            # están en uso).
+            with _lock:
+                trabajando = _estado["procesando"]
+            if trabajando:
+                return self._json(
+                    {"error": "Hay un proyecto trabajando ahora "
+                              "mismo; espera a que termine para "
+                              "borrar las descargas."}, 400)
+            liberados, saltados = _vaciar_carpeta_trabajo()
+            registrar(f"🗑 Carpetas de descargas borradas por "
+                      f"completo: se liberaron "
+                      f"{_humano(liberados)}. Los reels de la "
+                      "carpeta de salida NO se tocaron.")
+            if saltados:
+                registrar("⚠️ No se pudieron borrar estas carpetas "
+                          "(¿en uso?): " + ", ".join(saltados))
+            self._json({"ok": True, "liberados_bytes": liberados,
+                        "liberados": _humano(liberados),
+                        "saltados": saltados})
         elif self.path == "/api/carpeta":
             carpeta = _estado["salida"]
             os.makedirs(carpeta, exist_ok=True)
@@ -591,6 +713,7 @@ def main():
                     help="No abrir el navegador (pruebas)")
     args = ap.parse_args()
     os.makedirs(_estado["salida"], exist_ok=True)
+    os.makedirs(DIR_TRABAJO, exist_ok=True)
     try:
         servidor = ThreadingHTTPServer(("127.0.0.1", args.puerto), Manejador)
     except OSError:

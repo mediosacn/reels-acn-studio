@@ -5,7 +5,9 @@ ReelsACNStudio.spec — PyInstaller onefile para «Reels ACN Studio.exe».
 - Un solo archivo .exe, con consola visible (es el registro de la app).
 - Incluye: logos de marcas (marcas/), ffmpeg.exe y ffprobe.exe (bin/,
   que el workflow descarga antes de compilar) y todas las piezas de
-  faster-whisper / ctranslate2 / av / yt-dlp / cv2 vía collect_all.
+  faster-whisper / ctranslate2 / av / yt-dlp / cv2 / curl_cffi (este
+  último habilita la impersonación de Chrome de yt-dlp, v2.6) vía
+  collect_all.
 - El modelo Whisper NO va dentro: se descarga solo la primera vez que
   la app transcribe (necesita internet esa primera vez).
 """
@@ -16,7 +18,7 @@ binaries = [("bin/ffmpeg.exe", "bin"), ("bin/ffprobe.exe", "bin")]
 hiddenimports = []
 
 for _pkg in ("faster_whisper", "ctranslate2", "av", "tokenizers",
-             "yt_dlp", "cv2"):
+             "yt_dlp", "cv2", "curl_cffi"):
     try:
         _d, _b, _h = collect_all(_pkg)
         datas += _d

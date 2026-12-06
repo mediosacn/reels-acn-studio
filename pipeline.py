@@ -29,16 +29,42 @@ pisarlo (antes la carpeta era solo por día y título y la
 numeración volvía a reel-01 en cada corrida: la segunda corrida
 borraba los reels de la primera).
 
+AUTORREPARACIÓN Y GRABACIÓN (v2.6 — pedido de José: «si una cosa
+genera un error, que busque una solución»):
+  * La cadena de estrategias de descarga crece: impersonación de
+    Chrome (si está el paquete curl-cffi), más clientes de YouTube
+    (mweb, web_safari) y combos con impersonación; y si TODO falla
+    con el bloqueo de robot, se ESPERA 60 s y se recorre la cadena
+    una segunda vez (los bloqueos suelen ser por ráfaga).
+  * Si ni así se puede DESCARGAR, se GRABA: se obtiene la
+    dirección directa del flujo (con las mismas estrategias) y
+    ffmpeg lo captura a disco a velocidad de red; esa grabación
+    pasa a ser la fuente del proyecto. Solo si también la
+    grabación es imposible termina el proyecto, con el error
+    explicado en español.
+  * El LIVE ya grababa por tramos, pero la dirección directa del
+    stream se pedía SIN estrategias: ahora se obtiene con la
+    cadena de desbloqueo completa, y el respaldo de captura
+    completa del live también usa la cadena.
+  * Las carpetas temporales de cada proyecto viven ahora en la
+    carpeta de trabajo «Trabajo» (junto a la app/.exe), para que
+    el botón «Borrar archivos descargados» de la web pueda borrar
+    de una vez LAS CARPETAS COMPLETAS de descargas/grabaciones
+    que queden (la salida de reels NUNCA se toca).
+
 LIVE EN CURSO (v1.3 — corrección de José: NO esperar a que termine):
-  1. Se graba la transmisión en TRAMOS de N minutos (defecto 5,
-     configurable: «minutos por tramo de live»). Mecanismo: se pide
-     a yt-dlp la dirección directa del stream y ffmpeg la graba con
-     copia de flujo segmentada (`-f segment -segment_time …`) en
-     archivos tramo-XXX.ts (TS resiste cortes: el último tramo
-     parcial también se aprovecha). Si no se puede obtener la
-     dirección directa, respaldo: yt-dlp captura el live completo y
-     al final se segmenta el archivo local (los reels salen por
-     tramos, pero al terminar la captura; queda avisado en el log).
+  1. Se GRABA la transmisión en TRAMOS de N minutos (defecto 5,
+     configurable: «minutos por tramo de live») — nunca se
+     «descarga» un live en curso. Mecanismo: se pide a yt-dlp la
+     dirección directa del stream CON la cadena de estrategias de
+     desbloqueo y ffmpeg la graba con copia de flujo segmentada
+     (`-f segment -segment_time …`) en archivos tramo-XXX.ts (TS
+     resiste cortes: el último tramo parcial también se
+     aprovecha). Si no se puede obtener la dirección directa,
+     respaldo: yt-dlp captura el live completo (también con la
+     cadena) y al final se segmenta el archivo local (los reels
+     salen por tramos, pero al terminar la captura; queda avisado
+     en el log).
   2. En cuanto un tramo se COMPLETA (aparece el siguiente o ffmpeg
      termina), ese tramo se procesa (transcribir → mejores momentos
      → reels) MIENTRAS ffmpeg sigue grabando el siguiente tramo.
@@ -114,10 +140,58 @@ def _yt_dlp_base():
 # Se prueba una CADENA de estrategias en orden hasta que una sirva,
 # registrando en el log cuál funcionó; el detalle técnico queda en
 # el registro y el usuario solo ve un mensaje claro en español.
+# v2.6: la cadena crece (impersonación de Chrome vía curl-cffi,
+# clientes mweb y web_safari, combos con impersonación) y, si todo
+# falla CON EL BLOQUEO DE ROBOT, se espera 60 s y se recorre la
+# cadena UNA vez más (esos bloqueos suelen ser por ráfaga).
+
+ESPERA_REINTENTO_SEG = 60
+
+_IMPERSONATE = None
+
+
+def _impersonate_disponible():
+    """
+    True si está el paquete curl-cffi (habilita --impersonate de
+    yt-dlp: las peticiones se disfrazan de Chrome de verdad). Si el
+    paquete no está en runtime, las estrategias de impersonación
+    se saltan sin morir.
+    """
+    global _IMPERSONATE
+    if _IMPERSONATE is None:
+        try:
+            import curl_cffi  # noqa: F401
+            _IMPERSONATE = True
+        except Exception:
+            _IMPERSONATE = False
+    return _IMPERSONATE
+
 
 def _es_youtube(url):
     u = (url or "").lower()
     return "youtube.com" in u or "youtu.be" in u
+
+
+# ------------------------------------------------ carpeta de trabajo
+def carpeta_trabajo():
+    """
+    Carpeta de TRABAJO/descargas de la app (v2.6): aquí viven las
+    carpetas temporales de cada proyecto (videos descargados o
+    grabados, tramos de live y restos). Por defecto es «Trabajo»
+    junto al programa (en el .exe, junto al .exe); el servidor web
+    la fija con la variable de entorno REELS_DIR_TRABAJO. El botón
+    «Borrar archivos descargados» de la página borra las carpetas
+    completas que queden aquí dentro (nunca la carpeta de salida).
+    """
+    base = os.environ.get("REELS_DIR_TRABAJO")
+    if not base:
+        if getattr(sys, "frozen", False):
+            raiz = os.path.dirname(os.path.abspath(sys.executable))
+        else:
+            raiz = os.path.dirname(os.path.abspath(__file__))
+        base = os.path.join(raiz, "Trabajo")
+    os.makedirs(base, exist_ok=True)
+    return base
 
 
 def _ruta_cookies_txt():
@@ -133,22 +207,41 @@ def _ruta_cookies_txt():
 def _estrategias_descarga(url):
     """
     Estrategias para leer/descargar con yt-dlp, en orden:
-    1) normal; 2) clientes alternativos de YouTube (solo YouTube);
-    3) cookies del navegador del usuario (chrome, edge, firefox,
-    brave); 4) cookies.txt junto al programa, si existe.
+    1) normal; 2) impersonación de Chrome (si hay curl-cffi);
+    3) clientes alternativos de YouTube (solo YouTube: android_vr,
+    tv, ios, mweb, web_safari); 4) impersonación + cliente mweb
+    (solo YouTube); 5) cookies del navegador del usuario (chrome,
+    edge, firefox, brave); 6) impersonación + cookies de Chrome;
+    7) cookies.txt junto al programa, si existe.
     Devuelve [(nombre legible, argumentos extra), …].
     """
     estrategias = [("descarga normal", [])]
+    imp = _impersonate_disponible()
+    if imp:
+        estrategias.append((
+            "impersonación de Chrome (disfraz de navegador)",
+            ["--impersonate", "chrome"]))
     if _es_youtube(url):
-        for cliente in ("android_vr", "tv", "ios"):
+        for cliente in ("android_vr", "tv", "ios", "mweb",
+                        "web_safari"):
             estrategias.append((
                 f"cliente alternativo de YouTube ({cliente})",
                 ["--extractor-args",
                  f"youtube:player_client={cliente}"]))
+        if imp:
+            estrategias.append((
+                "impersonación de Chrome + cliente mweb",
+                ["--impersonate", "chrome", "--extractor-args",
+                 "youtube:player_client=mweb"]))
     for navegador in ("chrome", "edge", "firefox", "brave"):
         estrategias.append((
             f"cookies del navegador ({navegador})",
             ["--cookies-from-browser", navegador]))
+    if imp:
+        estrategias.append((
+            "impersonación de Chrome + cookies de Chrome",
+            ["--impersonate", "chrome",
+             "--cookies-from-browser", "chrome"]))
     ruta_cookies = _ruta_cookies_txt()
     if ruta_cookies:
         estrategias.append((
@@ -157,42 +250,61 @@ def _estrategias_descarga(url):
     return estrategias
 
 
-def _ejecutar_con_estrategias(url, funcion, log=None, que="descargar"):
+def _ejecutar_con_estrategias(url, funcion, log=None, que="descargar",
+                              cancel_event=None, reintentar=True):
     """
     Corre funcion(argumentos_extra) probando la cadena de estrategias
     hasta que una funcione; el log dice cuál sirvió. Si TODAS fallan
-    y fue el bloqueo «Sign in to confirm…», lanza un mensaje claro en
-    español (el detalle técnico solo va al registro).
+    y fue el bloqueo «Sign in to confirm…», se espera
+    ESPERA_REINTENTO_SEG segundos y se recorre la cadena UNA vez más
+    (v2.6: los bloqueos por ráfaga suelen ceder). Si aun así fallan,
+    lanza un mensaje claro en español (el detalle técnico solo va
+    al registro).
     """
+    estrategias = _estrategias_descarga(url)
     ultimo_detalle = ""
     hubo_bloqueo_bot = False
-    for nombre, extra in _estrategias_descarga(url):
-        if log:
-            log(f"  Probando estrategia: {nombre}…")
-        try:
-            resultado = funcion(extra)
-        except clips_mod.Cancelado:
-            raise
-        except Exception as e:  # noqa: BLE001 - se prueba la siguiente
-            ultimo_detalle = str(e)
-            if ("Sign in to confirm" in ultimo_detalle
-                    or "not a bot" in ultimo_detalle):
-                hubo_bloqueo_bot = True
+    vueltas = 2 if reintentar else 1
+    for vuelta in range(1, vueltas + 1):
+        if vuelta > 1:
             if log:
-                log(f"  La estrategia «{nombre}» no funcionó: "
-                    + ultimo_detalle[-400:].replace("\n", " "))
-            continue
-        if log:
-            log(f"  Estrategia que funcionó: {nombre}.")
-        return resultado
+                log(f"  ⏳ YouTube está bloqueando por ráfaga: se "
+                    f"esperan {ESPERA_REINTENTO_SEG} s y se recorre "
+                    "toda la cadena una vez más…")
+            for _ in range(ESPERA_REINTENTO_SEG):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise Cancelado("Cancelado por el usuario.")
+                time.sleep(1)
+        for nombre, extra in estrategias:
+            if log:
+                log(f"  Probando estrategia: {nombre}…")
+            try:
+                resultado = funcion(extra)
+            except clips_mod.Cancelado:
+                raise
+            except Exception as e:  # noqa: BLE001 - sigue la siguiente
+                ultimo_detalle = str(e)
+                if ("Sign in to confirm" in ultimo_detalle
+                        or "not a bot" in ultimo_detalle):
+                    hubo_bloqueo_bot = True
+                if log:
+                    log(f"  La estrategia «{nombre}» no funcionó: "
+                        + ultimo_detalle[-400:].replace("\n", " "))
+                continue
+            if log:
+                log(f"  Estrategia que funcionó: {nombre}.")
+            return resultado
+        if not hubo_bloqueo_bot:
+            break  # sin bloqueo de robot, la 2ª vuelta no aporta
     if hubo_bloqueo_bot:
         if log:
             log("  Detalle técnico del bloqueo de YouTube: "
                 + ultimo_detalle[-800:])
         raise RuntimeError(
             "YouTube bloqueó la descarga de este video incluso usando "
-            "tu sesión del navegador. Abre el video en tu navegador "
-            "para confirmar que se ve; si sigue fallando, deja un "
+            "tu sesión del navegador y esperando un minuto para "
+            "reintentarlo. Abre el video en tu navegador para "
+            "confirmar que se ve; si sigue fallando, deja un "
             "archivo cookies.txt junto al programa (ver el LEEME) y "
             "vuelve a intentarlo.")
     raise RuntimeError(
@@ -219,14 +331,33 @@ def es_live(info):
         "is_live", "is_upcoming")
 
 
+def _titulo_desde_url(url):
+    """Título de respaldo cuando ni los metadatos se pudieron leer."""
+    m = re.search(r"(?:v=|youtu\.be/|/shorts/|/live/)([\w-]{6,})",
+                  url or "")
+    return f"video-{m.group(1)}" if m else "video-grabado"
+
+
 def descargar(url, carpeta_tmp, info=None, cancel_event=None, log=None):
     """
     Descarga el video COMPLETO (video normal o live ya terminado).
     Devuelve (ruta_video, info). Para lives EN CURSO no se usa esta
     función: ver procesar_proyecto_live().
+
+    AUTORREPARACIÓN (v2.6): si la descarga falla por TODAS las
+    estrategias (incluida la segunda vuelta tras esperar un
+    minuto), NO se rinde: intenta GRABAR el video desde su flujo
+    directo con ffmpeg (ver _grabar_vod) y usa esa grabación como
+    fuente del proyecto.
     """
+    log = log or (lambda m: print(m))
     if info is None:
-        info = info_remota(url, log=log)
+        try:
+            info = info_remota(url, log=log)
+        except Exception as e:  # noqa: BLE001 - se sigue sin metadatos
+            log(f"  No se pudo leer la información del link ({e}); "
+                "se intentará obtener el video igualmente.")
+            info = {}
     plantilla = os.path.join(carpeta_tmp, "original.%(ext)s")
 
     def _intento(extra):
@@ -249,16 +380,119 @@ def descargar(url, carpeta_tmp, info=None, cancel_event=None, log=None):
                 "La descarga terminó pero no se encontró el video.")
         return video
 
-    video = _ejecutar_con_estrategias(url, _intento, log=log,
-                                      que="descargar el video")
+    try:
+        video = _ejecutar_con_estrategias(
+            url, _intento, log=log, que="descargar el video",
+            cancel_event=cancel_event)
+    except clips_mod.Cancelado:
+        raise
+    except RuntimeError as e:
+        log(f"⚠️ Descargar no se pudo por ninguna vía ({e}). "
+            "Buscando otra solución: se intentará GRABAR el video "
+            "desde su flujo…")
+        video = _grabar_vod(url, carpeta_tmp,
+                            cancel_event=cancel_event, log=log)
+        log("🎥 No se pudo descargar, pero el video quedó GRABADO "
+            "desde su flujo: el proyecto sigue con esa grabación.")
+    if not info.get("title"):
+        info["title"] = _titulo_desde_url(url)
     return video, info
 
 
 def _buscar_video(carpeta_tmp):
     for nombre in sorted(os.listdir(carpeta_tmp)):
-        if nombre.startswith("original.") and not nombre.endswith(".part"):
+        if (nombre.startswith("original.")
+                or nombre.startswith("original-")) \
+                and not nombre.endswith(".part"):
             return os.path.join(carpeta_tmp, nombre)
     return None
+
+
+# ------------------------------------- respaldo: GRABAR el flujo
+_UA_NAVEGADOR = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                 "AppleWebKit/537.36 (KHTML, like Gecko) "
+                 "Chrome/131.0.0.0 Safari/537.36")
+
+
+def _url_directa_con_estrategias(url, log=None,
+                                 formato="b[height<=1080]/b"):
+    """
+    Direcciones directas del flujo (yt-dlp -g) probando la cadena
+    de estrategias (UNA sola vuelta: si esto falla, el llamador
+    tiene su propio respaldo). Devuelve la lista de URLs (1 si el
+    flujo es combinado; 2 si video y audio van por separado) o
+    None si ninguna estrategia lo consiguió.
+    """
+    def _intento(extra):
+        cmd = _yt_dlp_base() + extra + ["-f", formato, "-g", url]
+        out = subprocess.run(cmd, capture_output=True, text=True,
+                             encoding="utf-8", errors="replace",
+                             timeout=180)
+        lineas = [l.strip() for l in (out.stdout or "").splitlines()
+                  if l.strip().startswith("http")]
+        if out.returncode != 0 or not lineas:
+            raise RuntimeError(
+                (out.stderr or out.stdout or "sin salida")[-1200:])
+        return lineas
+
+    try:
+        return _ejecutar_con_estrategias(
+            url, _intento, log=log, que="obtener el flujo del video",
+            reintentar=False)
+    except Exception as e:  # noqa: BLE001 - el llamador decide
+        if log:
+            log(f"  No se pudo obtener la dirección del flujo: {e}")
+        return None
+
+
+def _grabar_vod(url, carpeta_tmp, cancel_event=None, log=None):
+    """
+    RESPALDO DE GRABACIÓN (v2.6): cuando descargar es imposible,
+    se obtiene la dirección directa del flujo y ffmpeg lo CAPTURA
+    a disco. No es tiempo real: si el flujo es progresivo o HLS,
+    ffmpeg lo guarda a velocidad de red (minutos, no la duración
+    del video). Devuelve la ruta de la grabación. Si tampoco se
+    puede grabar, lanza un error claro en español.
+    """
+    log = log or (lambda m: print(m))
+    urls = _url_directa_con_estrategias(
+        url, log=log, formato="bv*[height<=1080]+ba/b[height<=1080]/b")
+    if not urls:
+        raise RuntimeError(
+            "No se pudo descargar ni GRABAR este video: YouTube "
+            "bloqueó también la grabación (no dejó obtener el "
+            "flujo). Prueba más tarde o deja un cookies.txt junto "
+            "al programa (ver el LEEME).")
+    destino = os.path.join(carpeta_tmp, "original-grabado.mp4")
+    cmd = ["ffmpeg", "-y"]
+    for u in urls[:2]:
+        cmd += ["-user_agent", _UA_NAVEGADOR,
+                "-reconnect", "1", "-reconnect_streamed", "1",
+                "-reconnect_delay_max", "5", "-i", u]
+    if len(urls) >= 2:
+        cmd += ["-map", "0:v:0", "-map", "1:a:0"]
+    # El video se copia tal cual; el audio se NORMALIZA a AAC:
+    # si el flujo viene en HLS (segmentos TS con AAC-ADTS) o en
+    # WebM/Opus, copiar el audio sin más dejaría un «mp4» con el
+    # audio inválido para el resto del proceso.
+    cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "160k", destino]
+    log("  Grabando el flujo con ffmpeg (captura a velocidad de "
+        "red, no en tiempo real)…")
+    clips_mod.ejecutar(cmd, cancel_event=cancel_event, log=log)
+    if not os.path.isfile(destino) \
+            or os.path.getsize(destino) < 100_000:
+        raise RuntimeError(
+            "La grabación del flujo no produjo un video válido: "
+            "YouTube bloqueó también la grabación de este video.")
+    try:
+        dur_grab = clips_mod.duracion_video(destino)
+    except Exception:
+        dur_grab = 0
+    if dur_grab <= 0:
+        raise RuntimeError(
+            "La grabación del flujo no produjo un video válido: "
+            "YouTube bloqueó también la grabación de este video.")
+    return destino
 
 
 # ------------------------------------------------------------ textos
@@ -533,9 +767,15 @@ def procesar_proyecto(url=None, archivo=None, n_clips=5, duracion_clip=59,
               or "medium")
     lista_medios = _normalizar_medios(medios, medio)
 
+    info_previa = None
     if url and not archivo:
-        info_previa = info_remota(url, log=log)
-        if es_live(info_previa):
+        try:
+            info_previa = info_remota(url, log=log)
+        except Exception as e:  # noqa: BLE001 - no rendirse aquí
+            log(f"⚠️ No se pudo leer la información del link: {e}\n"
+                "Se intentará descargar/grabar el video igualmente "
+                "(autorreparación v2.6).")
+        if info_previa and es_live(info_previa):
             return procesar_proyecto_live(
                 url, info=info_previa, n_clips=n_clips,
                 duracion_clip=duracion_clip, carpeta_salida=carpeta_salida,
@@ -544,7 +784,8 @@ def procesar_proyecto(url=None, archivo=None, n_clips=5, duracion_clip=59,
                 medios=lista_medios)
 
     clips_mod.anunciar_modo_gpu(log)
-    carpeta_tmp = tempfile.mkdtemp(prefix="reels-acn-")
+    carpeta_tmp = tempfile.mkdtemp(prefix="reels-acn-",
+                                   dir=carpeta_trabajo())
     try:
         progreso(0.02, "Obteniendo el video completo…")
         if archivo:
@@ -598,13 +839,14 @@ def procesar_proyecto(url=None, archivo=None, n_clips=5, duracion_clip=59,
 
 # ------------------------------------------------------- live en tramos
 def _url_directa_stream(url, log=None):
-    """Dirección directa del stream (un solo flujo) vía yt-dlp -g."""
-    cmd = _yt_dlp_base() + ["-f", "b[height<=1080]/b", "-g", url]
-    out = subprocess.run(cmd, capture_output=True, text=True,
-                         encoding="utf-8", errors="replace", timeout=120)
-    lineas = [l.strip() for l in (out.stdout or "").splitlines()
-              if l.strip().startswith("http")]
-    return lineas[0] if lineas else None
+    """
+    Dirección directa del stream (un solo flujo) vía yt-dlp -g,
+    probando la CADENA DE ESTRATEGIAS de desbloqueo (v2.6: antes
+    se pedía sin estrategias y un live bloqueado por YouTube caía
+    directo al respaldo lento o moría).
+    """
+    urls = _url_directa_con_estrategias(url, log=log)
+    return urls[0] if urls else None
 
 
 def _listar_tramos(carpeta):
@@ -642,7 +884,8 @@ def procesar_proyecto_live(url, info=None, n_clips=5, duracion_clip=59,
                                      sello=sello)
                 for m in lista_medios}
     carpeta_proyecto = carpetas[lista_medios[0]]  # compatibilidad
-    carpeta_tmp = tempfile.mkdtemp(prefix="reels-acn-live-")
+    carpeta_tmp = tempfile.mkdtemp(prefix="reels-acn-live-",
+                                   dir=carpeta_trabajo())
     carpeta_tramos = os.path.join(carpeta_tmp, "tramos")
     os.makedirs(carpeta_tramos, exist_ok=True)
     resultados_por_medio = {m: [] for m in lista_medios}
@@ -680,8 +923,10 @@ def procesar_proyecto_live(url, info=None, n_clips=5, duracion_clip=59,
                         "cuando la plataforma lo ofrece).")
             else:
                 log("⚠️ No se pudo obtener la dirección directa del "
-                    "stream. Respaldo: se captura el live completo con "
-                    "yt-dlp y se segmenta al terminar la captura.")
+                    "stream ni con las estrategias de desbloqueo. "
+                    "Respaldo: se captura el live completo con yt-dlp "
+                    "(también con la cadena de estrategias) y se "
+                    "segmenta al terminar la captura.")
 
         def grabando():
             if hilo_sim is not None:
@@ -803,18 +1048,38 @@ def _respaldo_live_completo(url, carpeta_tmp, carpeta_tramos, seg_tramo,
                             carpetas, clips_por_tramo,
                             duracion_clip, modelo, resultados_por_medio,
                             titulo, nota, cancel_event, log):
-    """Sin stream directo: captura completa con yt-dlp y segmenta."""
+    """Sin stream directo: captura completa con yt-dlp (con la
+    cadena de estrategias de desbloqueo, v2.6) y segmenta."""
     plantilla = os.path.join(carpeta_tmp, "original.%(ext)s")
-    cmd = _yt_dlp_base() + [
-        "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
-        "--merge-output-format", "mp4", "--live-from-start",
-        "--wait-for-video", "10", "-o", plantilla, url]
-    try:
+
+    def _intento(extra):
+        for nombre in os.listdir(carpeta_tmp):
+            if nombre.startswith("original."):
+                try:
+                    os.remove(os.path.join(carpeta_tmp, nombre))
+                except OSError:
+                    pass
+        cmd = _yt_dlp_base() + extra + [
+            "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
+            "--merge-output-format", "mp4", "--live-from-start",
+            "--wait-for-video", "10", "-o", plantilla, url]
         clips_mod.ejecutar(cmd, cancel_event=cancel_event, log=log)
+        video = _buscar_video(carpeta_tmp)
+        if not video:
+            raise RuntimeError("La captura del live no produjo video.")
+        return video
+
+    try:
+        video = _ejecutar_con_estrategias(
+            url, _intento, log=log, que="capturar el live",
+            cancel_event=cancel_event)
     except Cancelado:
         if cancel_event is not None:
             cancel_event.clear()
-    video = _buscar_video(carpeta_tmp)
+        video = _buscar_video(carpeta_tmp)
+    except RuntimeError as e:
+        log(f"  La captura del live falló por todas las vías: {e}")
+        video = _buscar_video(carpeta_tmp)
     if not video:
         log("El respaldo no produjo video; proyecto de live sin reels.")
         return
@@ -843,7 +1108,8 @@ def _productor_simulado(archivo, carpeta_tramos, seg_tramo, log):
     ni pasa por yt-dlp).
     """
     pausa = float(os.environ.get("REELS_SIM_PAUSA", "75"))
-    tmp = tempfile.mkdtemp(prefix="reels-acn-sim-")
+    tmp = tempfile.mkdtemp(prefix="reels-acn-sim-",
+                           dir=carpeta_trabajo())
     try:
         clips_mod.ejecutar(
             ["ffmpeg", "-y", "-i", archivo, "-c", "copy", "-f", "segment",

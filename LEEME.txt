@@ -1,7 +1,27 @@
 ============================================================
-  REELS ACN STUDIO — versión .exe único (v2.2)
+  REELS ACN STUDIO — versión .exe único (v2.6)
   Lee esto completo antes de usarla. Está en palabras simples.
 ============================================================
+
+NOVEDADES DE LA v2.6
+--------------------
+* LA APP YA NO SE RINDE CON UN ERROR: si una forma de
+  obtener el video falla, busca otra sola. Para YouTube
+  ahora también se disfraza de Chrome (impersonación),
+  prueba más reproductores (mweb, web_safari) y, si el
+  bloqueo es por ráfaga, ESPERA UN MINUTO y lo intenta
+  todo otra vez.
+* SI NO SE PUEDE DESCARGAR, SE GRABA: cuando descargar
+  un video es imposible, la app GRABA el video desde su
+  flujo y trabaja con esa grabación. Y un LIVE siempre
+  se GRABA por tramos (con los mismos desbloqueos): no
+  se «descarga» un live en curso.
+* BOTÓN «BORRAR ARCHIVOS DESCARGADOS»: borra las
+  CARPETAS COMPLETAS de los videos descargados/grabados
+  y los restos temporales (carpeta «Trabajo», junto al
+  .exe), para liberar espacio. El botón te dice cuánto
+  espacio se libera antes de borrar. NUNCA toca tus
+  reels terminados.
 
 NOVEDADES DE LA v2.5
 --------------------
@@ -121,6 +141,24 @@ Un proyecto que está trabajando o en cola NO se puede
 quitar. OJO: quitar de la lista NO borra los reels del
 disco; los archivos quedan donde están.
 
+BORRAR LOS ARCHIVOS DESCARGADOS (LIBERAR ESPACIO)
+-------------------------------------------------
+Los videos que la app descarga o graba para trabajar
+viven en una carpeta llamada «Trabajo», junto al .exe.
+Normalmente la app limpia lo suyo al terminar cada
+proyecto, pero si un día se acumulan restos (por
+ejemplo si cerraste la app a mitad de un proyecto),
+pulsa el botón «Borrar archivos descargados»:
+  * Borra las CARPETAS COMPLETAS de descargas y
+    grabaciones, con todos sus archivos, hasta dejar
+    la carpeta «Trabajo» vacía.
+  * Antes de borrar, la página te dice CUÁNTO espacio
+    se libera y te pide confirmación.
+  * Si hay un proyecto trabajando, el botón no actúa
+    (sus archivos están en uso).
+  * NUNCA toca la carpeta «SalidaReels» ni tus reels
+    terminados: eso no se borra desde ahí.
+
 LA PRIMERA VEZ QUE TRANSCRIBE
 -----------------------------
 La primera vez que la app escucha un video, descarga
@@ -153,11 +191,18 @@ SI YOUTUBE BLOQUEA UN VIDEO
 ---------------------------
 A veces YouTube pide confirmar que «no eres un robot»
 y bloquea la descarga normal. La app ya lo intenta sola
-de varias maneras: con otros reproductores de YouTube y
+de MUCHAS maneras, en orden, sin que tengas que hacer
+nada: otros reproductores de YouTube (incluidos mweb y
+web_safari), disfrazándose de Chrome (impersonación),
 usando la sesión de tu navegador (Chrome, Edge, Firefox
-o Brave), sin que tengas que hacer nada.
-Si un video se sigue resistiendo, puedes dejar un
-archivo «cookies.txt» (las cookies de youtube.com
+o Brave) y combinando esos trucos. Si el bloqueo es por
+ráfaga (muchos intentos seguidos), la app ESPERA UN
+MINUTO y lo recorre todo una segunda vez.
+Y si aun así descargar es imposible, la app GRABA el
+video desde su flujo y trabaja con la grabación: el
+proyecto no muere por el bloqueo.
+Si un video se sigue resistiendo a todo, puedes dejar
+un archivo «cookies.txt» (las cookies de youtube.com
 exportadas desde tu navegador) en la MISMA carpeta donde
 está el .exe, y la app lo usa sola en el próximo intento.
 
@@ -180,5 +225,5 @@ a punta, la velocidad con tu tarjeta NVIDIA y un live
 real. Eso solo se puede probar en tu máquina.
 
 ============================================================
-  Reels ACN Studio v2.5 — Hecho para Medios ACN
+  Reels ACN Studio v2.6 — Hecho para Medios ACN
 ============================================================
