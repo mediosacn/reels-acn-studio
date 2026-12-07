@@ -149,9 +149,12 @@ def generar_textos(texto_clip, nombre_proyecto="", indice=1, medio=None):
 
 def bloque_texto(numero, datos):
     """Bloque legible para textos.txt de un reel."""
-    return (
+    bloque = (
         f"===== REEL {numero:02d} =====\n"
         f"TÍTULO:\n{datos['titulo']}\n\n"
         f"DESCRIPCIÓN:\n{datos['descripcion']}\n\n"
         f"HASHTAGS:\n{' '.join(datos['hashtags'])}\n"
     )
+    if datos.get("portada"):
+        bloque += f"\nPORTADA:\n{datos['portada']}\n"
+    return bloque
