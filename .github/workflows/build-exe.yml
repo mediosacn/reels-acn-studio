@@ -2,7 +2,7 @@ name: build-exe
 
 on:
   push:
-    branches: [main]
+    branches: [reels-acn-studio]
   workflow_dispatch:
 
 permissions:
@@ -25,6 +25,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Restaurar los logos de marcas desde base64
+        shell: pwsh
+        run: |
+          Get-ChildItem marcas_b64/*.txt | ForEach-Object {
+            $png = Join-Path 'marcas' ($_.BaseName + '.png')
+            [IO.File]::WriteAllBytes($png, [Convert]::FromBase64String((Get-Content $_.FullName -Raw)))
+          }
+          Get-ChildItem marcas/*.png | Select-Object Name, Length
+
       - name: Descargar ffmpeg de Windows (gyan.dev essentials)
         shell: pwsh
         run: |
@@ -42,7 +51,7 @@ jobs:
       - name: PRUEBA DE HUMO — el .exe debe responder en 127.0.0.1:8765
         shell: pwsh
         run: |
-          $exe = Join-Path (Get-Location) 'dist/Reels ACN Studio.exe'
+          $exe = Join-Path (Get-Location) 'dist/Korteo.exe'
           Write-Host "Probando: $exe"
           $proc = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput smoke-out.txt -RedirectStandardError smoke-err.txt
           $ok = $false; $detalle = ''
@@ -50,8 +59,8 @@ jobs:
             Start-Sleep -Seconds 3
             try {
               $r = Invoke-WebRequest -Uri 'http://127.0.0.1:8765' -UseBasicParsing -TimeoutSec 5
-              if ($r.StatusCode -eq 200 -and $r.Content -match 'Reels ACN Studio') {
-                $ok = $true; $detalle = "HTTP 200 y la pagina contiene 'Reels ACN Studio' (intento $i)"
+              if ($r.StatusCode -eq 200 -and $r.Content -match 'Korteo') {
+                $ok = $true; $detalle = "HTTP 200 y la pagina contiene 'Korteo' (intento $i)"
                 break
               } else {
                 $detalle = "Respuesta inesperada: HTTP $($r.StatusCode)"
@@ -69,7 +78,7 @@ jobs:
           "--- registro.txt (junto al .exe) ---" | Out-File -Append smoke-result.txt
           if (Test-Path 'dist/registro.txt') { Get-Content 'dist/registro.txt' | Out-File -Append smoke-result.txt }
           Get-Content smoke-result.txt
-          Get-Process | Where-Object { $_.ProcessName -like 'Reels ACN Studio*' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Get-Process | Where-Object { $_.ProcessName -like 'Korteo*' } | Stop-Process -Force -ErrorAction SilentlyContinue
           if (-not $ok) { Write-Error "LA PRUEBA DE HUMO FALLO: $detalle"; exit 1 }
           Write-Host "PRUEBA DE HUMO SUPERADA: $detalle"
 
@@ -78,7 +87,7 @@ jobs:
         shell: pwsh
         run: |
           @(
-            '## Reels ACN Studio v2.1 — archivo unico .exe'
+            '## Korteo v2.7 — archivo unico .exe'
             ''
             'Doble clic y la app se abre en tu navegador. Sin instalar nada.'
             ''
@@ -104,16 +113,17 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Reels-ACN-Studio-exe
-          path: 'dist/Reels ACN Studio.exe'
+          name: Korteo-exe
+          path: 'dist/Korteo.exe'
 
       - name: Publicar la Release v2.1-exe con el .exe
         if: success()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v2.1-exe
-          name: 'Reels ACN Studio v2.1 (exe unico)'
+          target_commitish: reels-acn-studio
+          name: 'Korteo v2.7 (exe unico)'
           body_path: release-notes.md
           files: |
-            dist/Reels ACN Studio.exe
+            dist/Korteo.exe
             smoke-result.txt
