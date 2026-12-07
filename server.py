@@ -458,6 +458,23 @@ PAGINA = """<!DOCTYPE html>
          padding:6px 9px; height:62px; overflow:hidden;
          white-space:pre-wrap; font-family:Consolas, monospace;
          font-size:12px; }
+  .btn-info { background:transparent; color:#9db8dd;
+              border:1px solid #39424e; font-size:12.5px;
+              font-weight:600; padding:4px 12px; white-space:nowrap;
+              align-self:center; }
+  .fondo-info { position:fixed; inset:0; background:rgba(0,0,0,.62);
+                display:none; align-items:center;
+                justify-content:center; z-index:50; }
+  .fondo-info.abierto { display:flex; }
+  .panel-info { background:#1b2027; border:1px solid #39424e;
+                border-radius:12px; max-width:680px; width:92%;
+                max-height:84vh; display:flex; flex-direction:column;
+                padding:16px 20px; }
+  .panel-info h2 { font-size:16px; margin:0 0 8px; }
+  .texto-info { overflow-y:auto; font-size:13.5px; line-height:1.55;
+                color:#dfe5ea; padding-right:6px; }
+  .texto-info p { margin:0; }
+  .panel-info button { align-self:flex-end; margin-top:12px; }
   @media (max-width: 980px) {
     main { grid-template-columns: 1fr;
            grid-template-rows: auto 1fr; }
@@ -474,6 +491,8 @@ PAGINA = """<!DOCTYPE html>
     <h1>🎬 Korteo</h1>
     <p class="sub">Pega un enlace o sube un video. Korteo recorta,
     adapta y publica en tus redes con un clic.</p>
+    <button class="btn-info" id="btn_info" type="button">ℹ️ Más
+    información · ¿Cómo funciona?</button>
   </header>
   <main>
   <div class="panel col-form">
@@ -537,30 +556,6 @@ https://www.facebook.com/..."></textarea>
       <label class="chk"><input type="checkbox" class="medio-check"
         value="Sin marca"> Sin marca</label>
     </div>
-    <p class="mini">De UN mismo video salen los reels para CADA
-    medio elegido en una sola corrida (no hay que repetir el
-    proyecto por marca), y cada medio recibe reels DIFERENTES:
-    momentos distintos del video, no el mismo reel repetido con
-    otro logo. Cada medio guarda sus reels en su propia
-    carpeta, con su logo (o su @ si no tiene logo) como marca
-    de agua en el centro, los subtítulos en SU color y su
-    hashtag en los textos. Si no marcas ninguno, salen
-    «Sin marca». La duración es un RANGO: cada reel cierra
-    con la idea completa, sin cortar frases a la mitad. Si el
-    video dura 90 segundos o menos, se usa COMPLETO y original
-    en cada marca. Al terminar, en la carpeta de salida queda
-    el «manifiesto-reels.json» con todos los reels listos
-    (medio, título, descripción, hashtags y ruta) para que
-    otra IA los elija y los programe. Cada reel trae además
-    su imagen de portada (junto al video, con su título) y
-    su «hora_sugerida»: máximo 12 reels por día y el mismo
-    tema nunca a la misma hora. También puedes SUBIR un
-    video de tu PC (.mp4, .mov, .mkv o .webm): queda en la
-    lista como un proyecto más, con las mismas marcas,
-    clips y rango elegidos, y se procesa igual que un link
-    (si dura 90 segundos o menos, también va completo).
-    En un live, los reels van saliendo cada tramo, sin
-    esperar a que termine.</p>
     <label>📁 Carpeta donde se guardan los reels</label>
     <div class="fila" style="flex-wrap:nowrap; align-items:center">
       <input type="text" id="carpeta_salida">
@@ -603,6 +598,39 @@ https://www.facebook.com/..."></textarea>
     <h2>3. Lo que va pasando</h2>
     <div id="log">Cargando…</div>
   </footer>
+</div>
+<div class="fondo-info" id="fondo_info">
+  <div class="panel-info">
+    <h2>ℹ️ ¿Cómo funciona Korteo?</h2>
+    <div class="texto-info">
+    <p>De UN mismo video salen los reels para CADA
+    medio elegido en una sola corrida (no hay que repetir el
+    proyecto por marca), y cada medio recibe reels DIFERENTES:
+    momentos distintos del video, no el mismo reel repetido con
+    otro logo. Cada medio guarda sus reels en su propia
+    carpeta, con su logo (o su @ si no tiene logo) como marca
+    de agua en el centro, los subtítulos en SU color y su
+    hashtag en los textos. Si no marcas ninguno, salen
+    «Sin marca». La duración es un RANGO: cada reel cierra
+    con la idea completa, sin cortar frases a la mitad. Si el
+    video dura 90 segundos o menos, se usa COMPLETO y original
+    en cada marca. Al terminar, en la carpeta de salida queda
+    el «manifiesto-reels.json» con todos los reels listos
+    (medio, título, descripción, hashtags y ruta) para que
+    otra IA los elija y los programe. Cada reel trae además
+    su imagen de portada (junto al video, con su título) y
+    su «hora_sugerida»: máximo 12 reels por día y el mismo
+    tema nunca a la misma hora. También puedes SUBIR un
+    video de tu PC (.mp4, .mov, .mkv o .webm): queda en la
+    lista como un proyecto más, con las mismas marcas,
+    clips y rango elegidos, y se procesa igual que un link
+    (si dura 90 segundos o menos, también va completo).
+    En un live, los reels van saliendo cada tramo, sin
+    esperar a que termine.</p>
+    </div>
+    <button class="normal" id="btn_cerrar_info"
+      type="button">Cerrar</button>
+  </div>
 </div>
 <script>
 const $ = id => document.getElementById(id);
@@ -747,6 +775,14 @@ async function refrescar() {
     $('log').scrollTop = $('log').scrollHeight;
   } catch (err) { /* el servidor puede estar arrancando */ }
 }
+$('btn_info').onclick = () =>
+  $('fondo_info').classList.add('abierto');
+$('btn_cerrar_info').onclick = () =>
+  $('fondo_info').classList.remove('abierto');
+$('fondo_info').onclick = e => {
+  if (e.target === $('fondo_info'))
+    $('fondo_info').classList.remove('abierto');
+};
 setInterval(refrescar, 2000); refrescar();
 </script>
 </body>

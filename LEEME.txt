@@ -361,6 +361,13 @@ Lo que falta probar en TU PC: un video completo de punta
 a punta, la velocidad con tu tarjeta NVIDIA y un live
 real. Eso solo se puede probar en tu máquina.
 
+v2.7.1 — La explicación larga de cómo funciona ya no
+ocupa espacio en la pantalla principal: quedó detrás del
+botón «ℹ️ Más información · ¿Cómo funciona?» de arriba.
+Al pulsarlo se abre completa en una ventana encima de la
+página, y se cierra con su botón «Cerrar» o pulsando
+fuera de la ventana.
+
 ============================================================
   Korteo v2.7 — Hecho para Medios ACN
 ============================================================
