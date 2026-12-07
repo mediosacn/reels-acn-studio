@@ -25,13 +25,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Restaurar los logos de marcas desde base64
+      - name: Verificar los logos de marcas
         shell: pwsh
         run: |
-          Get-ChildItem marcas_b64/*.txt | ForEach-Object {
-            $png = Join-Path 'marcas' ($_.BaseName + '.png')
-            [IO.File]::WriteAllBytes($png, [Convert]::FromBase64String((Get-Content $_.FullName -Raw)))
-          }
           Get-ChildItem marcas/*.png | Select-Object Name, Length
 
       - name: Descargar ffmpeg de Windows (gyan.dev essentials)
@@ -121,7 +117,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v2.1-exe
-          target_commitish: reels-acn-studio
+          target_commitish: main
           name: 'Korteo v2.7 (exe unico)'
           body_path: release-notes.md
           files: |
