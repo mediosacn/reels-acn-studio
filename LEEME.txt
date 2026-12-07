@@ -1,7 +1,69 @@
 ============================================================
-  REELS ACN STUDIO — versión .exe único (v2.6)
+  KORTEO — versión .exe único (v2.7)
   Lee esto completo antes de usarla. Está en palabras simples.
 ============================================================
+
+NOVEDADES DE LA v2.7 (tus nueve cambios)
+----------------------------------------
+LA APP SE LLAMA KORTEO desde esta versión. Su frase:
+«Pega un enlace o sube un video. Korteo recorta,
+adapta y publica en tus redes con un clic.»
+El ejecutable se llama «Korteo.exe». Tus carpetas de
+siempre (SalidaReels y Trabajo) NO cambian de nombre.
+* SI UNA MARCA NO TIENE LOGO, SU «LOGO» ES SU @: por
+  ejemplo, Fe y Política sale como «@feypolitica» en el
+  centro del reel, igual que un logo.
+* SUBTÍTULOS NUEVOS, DISTINTOS POR MARCA: ahora cada
+  subtítulo es corto (máximo 2 líneas, de 3 a 4 palabras
+  por línea, al ritmo real de la voz) y va en el COLOR
+  de su marca: los de @MediosACN en rojo, los de Diario
+  Libertad en azul, y así cada medio con el suyo.
+* LA DURACIÓN AHORA ES UN RANGO: eliges «De 45 a 60
+  segundos» o «De 60 a 90 segundos» (o tu propio rango
+  mínimo–máximo). Cada reel se ajusta a la voz y CIERRA
+  CON LA IDEA COMPLETA: nunca corta una frase a la
+  mitad, para que el reel tenga sentido entero y deje
+  ganas de ver el video completo.
+* VIDEO CORTO (90 SEGUNDOS O MENOS): si el link es de
+  un video cortico, de cualquier red social, NO se
+  buscan momentos ni se corta: sale UN reel por marca
+  con el video COMPLETO y original (en vertical, con
+  su marca y sus subtítulos).
+* MANIFIESTO PARA TU OTRA IA: al terminar cada
+  proyecto, en la carpeta de salida queda el archivo
+  «manifiesto-reels.json» con TODOS los reels listos:
+  medio, ruta del archivo, título, descripción,
+  hashtags, duración, link original y fecha. Tu otra
+  IA lo lee, elige los reels y los programa por marca.
+  El manifiesto se va ACTUALIZANDO solo: suma los
+  nuevos sin duplicar y sin borrar los anteriores.
+  (El esquema completo de campos está más abajo, en
+  «EL MANIFIESTO DE REELS».)
+* CADA REEL LLEVA SU PORTADA: junto a cada reel queda
+  su imagen de portada (reel-01-portada.jpg): el mejor
+  fotograma de ese momento, nítido y con la persona
+  visible, con el TÍTULO del reel encima en el color
+  de su marca (banda abajo, sin tapar la cara). La
+  ruta de la portada va también en el manifiesto.
+* HORARIOS SUGERIDOS QUE NO HUELEN A ROBOT: cada reel
+  del manifiesto trae su «hora_sugerida» calculada:
+  máximo 12 reels por día, minutos nunca redondos
+  (7:12, 9:47…) y el MISMO TEMA nunca a la misma hora
+  (si de un video salen 10 reels, se reparten en
+  horarios y días distintos). Temas distintos sí
+  pueden salir a la misma hora. Las horas ya
+  asignadas nunca cambian al sumar corridas nuevas.
+* TAMBIÉN SUBES VIDEOS DE TU PC: con el selector
+  «📁 O sube un video de tu PC» (.mp4, .mov, .mkv o
+  .webm) el video queda en la lista como un proyecto
+  más, con las mismas marcas, clips y rango, y se
+  procesa igual que un link (sin descargar nada; si
+  dura 90 segundos o menos, también va completo).
+  Links y archivos conviven en la misma cola. El
+  botón «Borrar archivos descargados» también vacía
+  los videos subidos. En el manifiesto, estos reels
+  traen fuente «archivo local» y el nombre original
+  del archivo.
 
 NOVEDADES DE LA v2.6
 --------------------
@@ -55,13 +117,13 @@ NOVEDADES DE LA v2.2
 
 QUÉ ES ESTE ARCHIVO
 -------------------
-«Reels ACN Studio.exe» es TODA la app en UN SOLO archivo.
+«Korteo.exe» es TODA la app en UN SOLO archivo.
 No hay que instalar nada, no hay carpetas con miles de
 archivos, no hay .bat ni ventanas raras.
 
 CÓMO SE ABRE (siempre igual)
 ----------------------------
-1. Deja el archivo «Reels ACN Studio.exe» en tu Escritorio.
+1. Deja el archivo «Korteo.exe» en tu Escritorio.
 2. Hazle DOBLE CLIC.
 3. Se abre una ventana negra pequeña (ese es el motor y su
    registro: NO la cierres mientras uses la app) y a los
@@ -75,10 +137,11 @@ CÓMO SE USA
 -----------
 1. Pega los links en el cuadro de arriba, UNO POR LÍNEA.
    Puedes pegar varios: cada link es un proyecto.
-2. Elige cuántos clips quieres, la duración de cada clip
-   (15, 30, 45, 59, 60 o 90 segundos, o tu número entre
-   5 y 90) y LOS MEDIOS: marca con una palomita TODOS los
-   medios que quieras a la vez (uno, varios o todos).
+2. Elige cuántos clips quieres, el RANGO de duración de
+   cada reel («De 45 a 60» o «De 60 a 90» segundos, o tu
+   propio mínimo y máximo) y LOS MEDIOS: marca con una
+   palomita TODOS los medios que quieras a la vez (uno,
+   varios o todos).
 3. Pulsa «Agregar a la lista» y luego «HACER MIS REELS».
 4. La app trabaja los proyectos DE UNO EN UNO. En el
    registro de la página ves todo lo que va haciendo.
@@ -108,12 +171,17 @@ PROPIA CARPETA, y dentro de ella una carpeta por corrida
 con el nombre del video + la fecha y la hora:
 
   SalidaReels
+    manifiesto-reels.json   (TODOS los reels listos,
+                             para que tu otra IA los
+                             elija y los programe)
     @MediosACN
       NombreDelVideo-2026-12-04-1930
         reel-01.mp4
         reel-02.mp4
         textos.txt   (título, descripción y hashtags)
         textos.json
+        manifiesto-reels.json (copia con los reels de
+                               esta corrida)
     Diario Libertad
       NombreDelVideo-2026-12-04-1930
         ...
@@ -173,8 +241,77 @@ Los logos de tus 14 medios ya vienen DENTRO del .exe.
 La marca sale como MARCA DE AGUA EN EL CENTRO de la
 pantalla (en el medio del reel, semitransparente, sin
 tapar a la persona).
+Si un medio NO tiene logo, su marca es su usuario de
+red social con @ (ej.: «@feypolitica»), en texto en el
+mismo centro. Y los SUBTÍTULOS de cada medio van en el
+color de su marca, para que se distingan entre sí.
 Si un día quieres cambiar un logo, avísanos y se genera
 una versión nueva del .exe con el logo nuevo.
+
+EL MANIFIESTO DE REELS (PARA TU OTRA IA)
+----------------------------------------
+Al terminar cada proyecto, la app genera y actualiza
+el archivo «manifiesto-reels.json» en la carpeta de
+salida (y deja una copia dentro de la carpeta de cada
+corrida). Es un JSON pensado para que OTRA IA lo lea,
+elija los reels y los programe para publicarlos en
+cada marca. El manifiesto global SUMA los reels de
+todas las corridas: nunca duplica (la clave es la ruta
+del archivo) y nunca borra los anteriores.
+
+Esquema de campos (en español):
+  version     → número de versión del formato (1).
+  actualizado → fecha y hora de la última actualización
+                (ej.: "2026-12-06T21:35:10").
+  total       → cuántos reels lleva el manifiesto.
+  reels       → la lista de reels. Cada reel trae:
+    medio       → el medio/marca del reel
+                  (ej.: "@MediosACN", "Diario Libertad").
+    ruta        → ruta COMPLETA del archivo de video
+                  en el disco (es la clave única).
+    archivo     → solo el nombre del archivo
+                  (ej.: "reel-01.mp4").
+    portada     → ruta COMPLETA de la imagen de portada
+                  del reel (JPG 1080x1920, junto al reel:
+                  el mejor fotograma del momento con el
+                  título encima en el estilo de la marca).
+    titulo      → el título listo para publicar.
+    descripcion → la descripción lista para publicar.
+    hashtags    → la lista de hashtags (el quinto es el
+                  del propio medio).
+    duracion_seg → la duración del reel en segundos.
+    link        → el link original del video fuente
+                  ("" si fue un archivo local).
+    fuente      → "link" o "archivo local" (v2.7): de
+                  dónde salió el video del reel.
+    archivo_origen → si la fuente es un archivo local,
+                  el nombre original del archivo en tu
+                  PC (ej.: "mi-video.mp4"); "" si fue link.
+    proyecto    → el título del video/proyecto de origen.
+    creado      → fecha y hora en que se creó el reel.
+    hora_sugerida → fecha y hora SUGERIDA para publicar
+                  ese reel (ISO, hora de Santo Domingo).
+                  Reglas del plan: máximo 12 reels por
+                  día entre todo el manifiesto; el MISMO
+                  TEMA (reels del mismo video fuente)
+                  nunca sale a la misma hora: se reparte
+                  en horarios distintos (45-90 min entre
+                  sí, minutos nunca redondos, entre las
+                  7:00 y las 21:30); temas DISTINTOS sí
+                  pueden coincidir en la misma hora.
+                  Las horas ya asignadas nunca cambian
+                  al sumar corridas nuevas.
+    estado      → "listo" (listo para elegir y programar).
+
+INSTRUCCIÓN PARA LA IA QUE PUBLICA: publica cada reel
+en su «hora_sugerida», nunca todos a la vez. El mismo
+tema jamás va dos veces a la misma hora; respeta el
+tope de 12 reels por día que ya trae calculado el plan.
+
+La copia dentro de la carpeta de cada corrida trae los
+mismos campos por reel, más «medio», «proyecto»,
+«link» y «generado» arriba, y solo los reels de ESA
+corrida y ese medio.
 
 TARJETA DE VIDEO (VELOCIDAD)
 ----------------------------
@@ -225,5 +362,5 @@ a punta, la velocidad con tu tarjeta NVIDIA y un live
 real. Eso solo se puede probar en tu máquina.
 
 ============================================================
-  Reels ACN Studio v2.6 — Hecho para Medios ACN
+  Korteo v2.7 — Hecho para Medios ACN
 ============================================================

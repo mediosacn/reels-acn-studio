@@ -4,10 +4,15 @@ marcas.py — Marca por medio para los reels (pedido de José, 2026-12-04).
 
 Cada proyecto elige un medio y sus reels salen con la marca puesta:
 - Si en la carpeta «marcas» (junto a la app) hay un logo PNG del medio
-  (ej.: marcas/mediosacn.png), se usa ese logo en la esquina superior
-  derecha del reel, a ~18 % del ancho y semitransparente.
-- Si NO hay logo, se genera una imagen con el NOMBRE del medio en
-  texto limpio y se pone en la misma esquina.
+  (ej.: marcas/mediosacn.png), se usa ese logo como marca de agua en
+  el CENTRO del reel, a ~38 % del ancho y semitransparente (v2.4).
+- Si NO hay logo, la marca es el USUARIO de red social del medio
+  con su @ (v2.7 — pedido de José: «si una marca no tiene logo,
+  que su logo sea ejemplo @feypolitica»), en texto centrado y
+  semitransparente, igual que el logo.
+- Cada medio tiene además su COLOR de acento (v2.7): los
+  subtítulos de sus reels llevan ese color, para que se vean
+  diferentes entre marcas.
 - En los textos, el hashtag propio del medio va como QUINTO hashtag
   (regla de José: 5 hashtags, el quinto es el del propio medio) y el
   nombre del medio aparece en la descripción.
@@ -17,25 +22,40 @@ Cada proyecto elige un medio y sus reels salen con la marca puesta:
 import os
 import sys
 
-# nombre visible -> (archivo de logo en marcas/, hashtag propio)
+# nombre visible -> (archivo de logo en marcas/, hashtag propio,
+#                     usuario @ de red social, color de acento #RRGGBB)
 MEDIOS = {
-    "@MediosACN": ("mediosacn.png", "#MediosACN"),
-    "Diario Libertad": ("diariolibertad.png", "#DiarioLibertad"),
-    "Noticias SIM": ("noticiassim.png", "#NoticiasSIM"),
-    "TeleMacro": ("telemacro.png", "#TeleMacro"),
-    "Cristianos Unidos": ("cristianosunidos.png", "#CristianosUnidos"),
-    "Comunitarios al Día": ("comunitariosaldia.png", "#ComunitariosAlDia"),
-    "Diario La Vox": ("diariolavox.png", "#DiarioLaVox"),
-    "Fe y Política": ("feypolitica.png", "#FeYPolitica"),
-    "Líder Municipal": ("lidermunicipal.png", "#LiderMunicipal"),
-    "Lo Último de Hoy": ("loultimodehoy.png", "#LoUltimoDeHoy"),
+    "@MediosACN": ("mediosacn.png", "#MediosACN",
+                   "@mediosacn", "#E63946"),
+    "Diario Libertad": ("diariolibertad.png", "#DiarioLibertad",
+                        "@diariolibertad", "#2F6FED"),
+    "Noticias SIM": ("noticiassim.png", "#NoticiasSIM",
+                     "@noticiassim", "#FF9500"),
+    "TeleMacro": ("telemacro.png", "#TeleMacro",
+                  "@telemacro", "#BF5AF2"),
+    "Cristianos Unidos": ("cristianosunidos.png", "#CristianosUnidos",
+                          "@cristianosunidos", "#FFD60A"),
+    "Comunitarios al Día": ("comunitariosaldia.png", "#ComunitariosAlDia",
+                            "@comunitariosaldia", "#30D158"),
+    "Diario La Vox": ("diariolavox.png", "#DiarioLaVox",
+                      "@diariolavox", "#64D2FF"),
+    "Fe y Política": ("feypolitica.png", "#FeYPolitica",
+                      "@feypolitica", "#5E5CE6"),
+    "Líder Municipal": ("lidermunicipal.png", "#LiderMunicipal",
+                        "@lidermunicipal", "#00C7BE"),
+    "Lo Último de Hoy": ("loultimodehoy.png", "#LoUltimoDeHoy",
+                         "@loultimodehoy", "#FF6482"),
     "Sociedad Comunitaria": ("sociedadcomunitaria.png",
-                             "#SociedadComunitaria"),
-    "Ranking Político": ("rankingpolitico.png", "#RankingPolitico"),
+                             "#SociedadComunitaria",
+                             "@sociedadcomunitaria", "#32ADE6"),
+    "Ranking Político": ("rankingpolitico.png", "#RankingPolitico",
+                         "@rankingpolitico", "#FF6B00"),
     "Villaman con el Pueblo": ("villamanconelpueblo.png",
-                               "#VillamanConElPueblo"),
-    "El Papá de las Redes": ("elpapadelaredes.png", "#ElPapaDeLasRedes"),
-    "Sin marca": (None, None),
+                               "#VillamanConElPueblo",
+                               "@villamanconelpueblo", "#AC8E68"),
+    "El Papá de las Redes": ("elpapadelaredes.png", "#ElPapaDeLasRedes",
+                             "@elpapadelaredes", "#FF375F"),
+    "Sin marca": (None, None, None, None),
 }
 
 SIN_MARCA = "Sin marca"
@@ -48,6 +68,25 @@ def nombres_medios():
 def hashtag_medio(medio):
     datos = MEDIOS.get(medio or "")
     return datos[1] if datos else None
+
+
+def usuario_medio(medio):
+    """
+    Usuario de red social del medio, con @ (ej.: «@feypolitica»).
+    Es la «marca» de texto cuando el medio no tiene logo (v2.7).
+    """
+    datos = MEDIOS.get(medio or "")
+    return datos[2] if datos else None
+
+
+def color_medio(medio):
+    """
+    Color de acento del medio en formato web «#RRGGBB» (v2.7):
+    lo usan los subtítulos de sus reels. None si el medio no
+    tiene color definido (los subtítulos salen en blanco).
+    """
+    datos = MEDIOS.get(medio or "")
+    return datos[3] if datos else None
 
 
 def carpeta_marcas():

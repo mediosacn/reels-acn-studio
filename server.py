@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-server.py — Reels ACN Studio v2.0 (versión PORTÁTIL WEB).
+server.py — Korteo (antes Reels ACN Studio) v2.0 (versión PORTÁTIL WEB).
+Desde la v2.7 la app se llama KORTEO; frase oficial: «Pega un
+enlace o sube un video. Korteo recorta, adapta y publica en tus
+redes con un clic.»
 
 Sustituye la ventana Tkinter por una página en el navegador:
   http://127.0.0.1:8765
@@ -22,6 +25,17 @@ Sustituye la ventana Tkinter por una página en el navegador:
   con las estrategias de desbloqueo) y botón «Borrar archivos
   descargados» que vacía las carpetas completas de la carpeta de
   trabajo «Trabajo», sin tocar jamás la salida de reels.
+- v2.7: la duración de cada reel es un RANGO («De 45 a 60» /
+  «De 60 a 90» / personalizado mín–máx) y cada reel cierra con
+  la idea completa; sin logo la marca es el @ del medio;
+  subtítulos de 2 líneas × 3-4 palabras en el color de cada
+  marca; un video de 90 s o menos se usa completo en cada
+  marca; y al terminar queda el «manifiesto-reels.json» en la
+  carpeta de salida para que otra IA programe los reels.
+  También se pueden SUBIR videos locales de la PC
+  (POST /api/subir, multipart por streaming a Trabajo/subidas):
+  quedan como proyectos de la lista y se procesan igual que
+  un link, sin pasar por descarga.
 - Pensado para el paquete portátil: el .bat arranca este servidor con el
   Python incluido en la carpeta y abre el navegador solo.
 
@@ -184,16 +198,23 @@ def _trabajador():
                       f"{proyecto['duracion']} s, "
                       f"medios: {', '.join(medios_proy)}) ===")
             try:
+                # CAMBIO 8 (v2.7): un proyecto de ARCHIVO LOCAL
+                # (video subido de la PC) se procesa con
+                # archivo=…: sin descarga ni estrategias.
+                fuente = {}
+                if proyecto.get("archivo_local"):
+                    fuente["archivo"] = proyecto["archivo_local"]
+                else:
+                    fuente["url"] = proyecto["url"]
                 resultado = pipeline.procesar_proyecto(
-                    url=proyecto["url"],
                     medios=medios_proy,
                     n_clips=proyecto["clips"],
-                    duracion_clip=proyecto["duracion"],
+                    rango=tuple(proyecto.get("rango") or (45, 60)),
                     carpeta_salida=_estado["salida"],
                     minutos_tramo=proyecto["minutos"],
                     cancel_event=_cancel,
                     log=registrar,
-                    progreso=_progreso_de(proyecto))
+                    progreso=_progreso_de(proyecto), **fuente)
                 carpetas_res = resultado.get("carpetas") or {}
                 proyecto["carpeta"] = "; ".join(
                     carpetas_res.values()) or resultado.get("carpeta", "")
@@ -218,13 +239,163 @@ def _trabajador():
         registrar("Cola terminada. Tus reels están en la carpeta de salida.")
 
 
+# ------------------------------------------------- subida de videos
+EXTENSIONES_VIDEO = (".mp4", ".mov", ".mkv", ".webm")
+
+
+class _FlujoMultipart:
+    """
+    Lector por trozos de un cuerpo multipart/form-data: permite
+    guardar un archivo de GB en disco SIN cargarlo en memoria
+    (v2.7, CAMBIO 8). La marca de separación puede venir partida
+    entre dos trozos: por eso siempre se conserva una cola de
+    seguridad sin volcar hasta ver más datos.
+    """
+
+    def __init__(self, rfile, total):
+        self.rfile = rfile
+        self.quedan = max(0, int(total or 0))
+        self.buf = bytearray()
+
+    def _llenar(self, minimo):
+        while len(self.buf) < minimo and self.quedan > 0:
+            trozo = self.rfile.read(min(262144, self.quedan))
+            if not trozo:
+                self.quedan = 0
+                break
+            self.quedan -= len(trozo)
+            self.buf += trozo
+
+    def tomar(self, n):
+        self._llenar(n)
+        datos = bytes(self.buf[:n])
+        del self.buf[:n]
+        return datos
+
+    def tomar_hasta(self, marca):
+        """Bytes hasta `marca` (la consume). Para trozos chicos
+        (preámbulo y cabeceras de cada parte)."""
+        datos = bytearray()
+        while True:
+            i = self.buf.find(marca)
+            if i >= 0:
+                datos += self.buf[:i]
+                del self.buf[:i + len(marca)]
+                return bytes(datos)
+            seguro = max(0, len(self.buf) - (len(marca) - 1))
+            datos += self.buf[:seguro]
+            del self.buf[:seguro]
+            if self.quedan <= 0:
+                datos += self.buf
+                self.buf.clear()
+                return bytes(datos)
+            self._llenar(len(self.buf) + 65536)
+
+    def volcar_hasta(self, marca, fichero):
+        """Escribe en `fichero` hasta llegar a `marca` (la
+        consume) y devuelve los bytes escritos. Streaming puro."""
+        total = 0
+        while True:
+            i = self.buf.find(marca)
+            if i >= 0:
+                fichero.write(bytes(self.buf[:i]))
+                total += i
+                del self.buf[:i + len(marca)]
+                return total
+            seguro = max(0, len(self.buf) - (len(marca) - 1))
+            if seguro:
+                fichero.write(bytes(self.buf[:seguro]))
+                total += seguro
+                del self.buf[:seguro]
+            if self.quedan <= 0:
+                if self.buf:
+                    fichero.write(bytes(self.buf))
+                    total += len(self.buf)
+                    self.buf.clear()
+                return total
+            self._llenar(len(self.buf) + 262144)
+
+
+def _ruta_subida_unica(nombre_original):
+    """
+    Ruta libre dentro de Trabajo/subidas con el nombre original
+    del archivo; si ya hubiera otro con el mismo nombre, se
+    añade « (2)», « (3)»… NUNCA pisa una subida anterior.
+    """
+    carpeta = os.path.join(DIR_TRABAJO, "subidas")
+    os.makedirs(carpeta, exist_ok=True)
+    base, ext = os.path.splitext(nombre_original)
+    candidato = os.path.join(carpeta, nombre_original)
+    n = 2
+    while os.path.exists(candidato):
+        candidato = os.path.join(carpeta, f"{base} ({n}){ext}")
+        n += 1
+    return candidato
+
+
+def _recibir_subida(handler):
+    """
+    Recibe el video del formulario (multipart) por streaming y
+    lo guarda en Trabajo/subidas. La configuración del proyecto
+    (medios, clips, rango) viaja en la URL, no en el cuerpo, así
+    el cuerpo es una sola parte: el archivo. Devuelve
+    (ruta_guardada, nombre_original). Lanza ValueError si el
+    archivo no es un video válido (.mp4/.mov/.mkv/.webm).
+    """
+    import re
+    ctype = handler.headers.get("Content-Type", "")
+    m = re.search(r"boundary=([^;]+)", ctype)
+    if not m:
+        raise ValueError("La subida no llegó en formato multipart.")
+    boundary = m.group(1).strip().strip('"').encode("utf-8",
+                                                    "replace")
+    delim = b"--" + boundary
+    total = int(handler.headers.get("Content-Length") or 0)
+    flujo = _FlujoMultipart(handler.rfile, total)
+    flujo.tomar_hasta(delim)  # preámbulo (vacío normalmente)
+    ruta_guardada = None
+    nombre_original = None
+    while True:
+        marca2 = flujo.tomar(2)
+        if marca2 == b"--" or not marca2:
+            break
+        cabeceras = flujo.tomar_hasta(b"\r\n\r\n").decode(
+            "utf-8", "replace")
+        disp = ""
+        for linea in cabeceras.splitlines():
+            if linea.lower().startswith("content-disposition:"):
+                disp = linea
+        mf = re.search(r'filename="([^"]*)"', disp)
+        if mf and mf.group(1):
+            crudo = mf.group(1).replace("\\", "/")
+            nombre_original = os.path.basename(crudo) or "video.mp4"
+            ext = os.path.splitext(nombre_original)[1].lower()
+            destino = _ruta_subida_unica(nombre_original)
+            with open(destino, "wb") as f:
+                flujo.volcar_hasta(b"\r\n" + delim, f)
+            if ext not in EXTENSIONES_VIDEO:
+                try:
+                    os.remove(destino)
+                except OSError:
+                    pass
+                raise ValueError(
+                    f"«{nombre_original}» no es un video válido: "
+                    "sube un .mp4, .mov, .mkv o .webm.")
+            ruta_guardada = destino
+        else:
+            flujo.tomar_hasta(b"\r\n" + delim)  # campo sin archivo
+    if not ruta_guardada:
+        raise ValueError("No llegó ningún archivo de video.")
+    return ruta_guardada, nombre_original
+
+
 # ---------------------------------------------------------------- página
 PAGINA = """<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Reels ACN Studio</title>
+<title>Korteo</title>
 <style>
   * { box-sizing: border-box; }
   html, body { height: 100%; overflow: hidden; }
@@ -300,27 +471,34 @@ PAGINA = """<!DOCTYPE html>
 <body>
 <div class="caja">
   <header>
-    <h1>🎬 Reels ACN Studio</h1>
-    <p class="sub">Pega los links, elige cuántos clips quieres y de qué
-    duración, y pulsa el botón grande. Los reels salen solos, en vertical
-    a pantalla completa, con subtítulos, título, descripción y
-    hashtags.</p>
+    <h1>🎬 Korteo</h1>
+    <p class="sub">Pega un enlace o sube un video. Korteo recorta,
+    adapta y publica en tus redes con un clic.</p>
   </header>
   <main>
   <div class="panel col-form">
-    <h2>1. Pega los links (uno por línea)</h2>
+    <h2>1. Pega los links (uno por línea) o sube un video</h2>
     <textarea id="links" placeholder="https://www.youtube.com/watch?v=...
 https://www.facebook.com/..."></textarea>
+    <div class="fila" style="align-items:center; flex-wrap:nowrap">
+      <label style="margin:0; white-space:nowrap">📁 O sube un video de tu PC</label>
+      <input type="file" id="archivo_video"
+             accept=".mp4,.mov,.mkv,.webm">
+      <button class="normal" id="btn_subir">⬆ Subir y agregar</button>
+      <span class="mini" id="subida_estado"></span>
+    </div>
     <div class="fila">
       <div><label>¿Cuántos clips por proyecto?</label>
         <input type="number" id="clips" value="5" min="1" max="30"></div>
-      <div><label>Duración de cada clip (segundos)</label>
-        <select id="duracion">
-          <option>15</option><option>30</option><option>45</option>
-          <option selected>59</option><option>60</option><option>90</option>
+      <div><label>Duración de cada reel (rango, segundos)</label>
+        <select id="duracion" style="width:170px">
+          <option value="45-60" selected>De 45 a 60 segundos</option>
+          <option value="60-90">De 60 a 90 segundos</option>
         </select>
-        <input type="number" id="duracion_otra" min="5" max="90"
-               placeholder="Otro: 5–90" style="width:110px"></div>
+        <input type="number" id="dur_min" min="10" max="120"
+               placeholder="Otro mín." style="width:86px">
+        <input type="number" id="dur_max" min="10" max="120"
+               placeholder="Otro máx." style="width:86px"></div>
       <div><label>Si es un LIVE: minutos por tramo</label>
         <input type="number" id="minutos" value="5" min="1" max="30">
         </div>
@@ -364,10 +542,25 @@ https://www.facebook.com/..."></textarea>
     proyecto por marca), y cada medio recibe reels DIFERENTES:
     momentos distintos del video, no el mismo reel repetido con
     otro logo. Cada medio guarda sus reels en su propia
-    carpeta, con su logo (o su nombre) como marca de agua en el
-    centro y su hashtag en los textos. Si no marcas ninguno,
-    salen «Sin marca». En un live, los reels van saliendo cada
-    tramo, sin esperar a que termine.</p>
+    carpeta, con su logo (o su @ si no tiene logo) como marca
+    de agua en el centro, los subtítulos en SU color y su
+    hashtag en los textos. Si no marcas ninguno, salen
+    «Sin marca». La duración es un RANGO: cada reel cierra
+    con la idea completa, sin cortar frases a la mitad. Si el
+    video dura 90 segundos o menos, se usa COMPLETO y original
+    en cada marca. Al terminar, en la carpeta de salida queda
+    el «manifiesto-reels.json» con todos los reels listos
+    (medio, título, descripción, hashtags y ruta) para que
+    otra IA los elija y los programe. Cada reel trae además
+    su imagen de portada (junto al video, con su título) y
+    su «hora_sugerida»: máximo 12 reels por día y el mismo
+    tema nunca a la misma hora. También puedes SUBIR un
+    video de tu PC (.mp4, .mov, .mkv o .webm): queda en la
+    lista como un proyecto más, con las mismas marcas,
+    clips y rango elegidos, y se procesa igual que un link
+    (si dura 90 segundos o menos, también va completo).
+    En un live, los reels van saliendo cada tramo, sin
+    esperar a que termine.</p>
     <label>📁 Carpeta donde se guardan los reels</label>
     <div class="fila" style="flex-wrap:nowrap; align-items:center">
       <input type="text" id="carpeta_salida">
@@ -383,7 +576,7 @@ https://www.facebook.com/..."></textarea>
     <h2>2. Tus proyectos</h2>
     <div class="tabla-wrap">
     <table><thead><tr><th>Link</th><th>Medio</th><th>Clips</th>
-      <th>Segundos</th><th>Estado</th><th></th></tr></thead>
+      <th>Duración</th><th>Estado</th><th></th></tr></thead>
       <tbody id="tabla">
       <tr><td colspan="6" class="mini">Todavía no hay proyectos.</td></tr>
       </tbody></table>
@@ -398,8 +591,9 @@ https://www.facebook.com/..."></textarea>
     <p class="mini">«Quitar» y «Limpiar terminados» SOLO limpian esta
     lista: NO borran los archivos de reels ya guardados en tu disco.</p>
     <p class="mini">«Borrar archivos descargados» elimina las
-    CARPETAS COMPLETAS de los videos descargados o grabados y los
-    restos temporales de los proyectos, para liberar espacio.
+    CARPETAS COMPLETAS de los videos descargados o grabados, los
+    videos que subiste de tu PC y los restos temporales de los
+    proyectos, para liberar espacio.
     NUNCA toca tus reels terminados de la carpeta de salida.</p>
     <p class="mini" id="salida"></p>
   </div>
@@ -421,16 +615,64 @@ async function api(ruta, datos) {
 $('btn_agregar').onclick = async () => {
   const links = $('links').value.trim();
   if (!links) { alert('Pega al menos un link.'); return; }
-  let dur = parseInt($('duracion_otra').value) ||
-            parseInt($('duracion').value);
+  let dmin = parseInt($('dur_min').value);
+  let dmax = parseInt($('dur_max').value);
+  if (!dmin || !dmax) {
+    const partes = $('duracion').value.split('-');
+    dmin = parseInt(partes[0]); dmax = parseInt(partes[1]);
+  }
   const medios = [...document.querySelectorAll('.medio-check:checked')]
     .map(c => c.value);
-  await api('/api/agregar', {links,
-    clips: parseInt($('clips').value) || 5, duracion: dur,
+  const r = await api('/api/agregar', {links,
+    clips: parseInt($('clips').value) || 5,
+    rango_min: dmin, rango_max: dmax,
     minutos: parseFloat($('minutos').value) || 5,
     medios: medios.length ? medios : ['Sin marca']});
-  $('links').value = ''; $('duracion_otra').value = '';
+  if (r.error) { alert(r.error); return; }
+  $('links').value = ''; $('dur_min').value = ''; $('dur_max').value = '';
   refrescar();
+};
+$('btn_subir').onclick = () => {
+  const f = $('archivo_video').files[0];
+  if (!f) { alert('Elige primero un video de tu PC.'); return; }
+  let dmin = parseInt($('dur_min').value);
+  let dmax = parseInt($('dur_max').value);
+  if (!dmin || !dmax) {
+    const partes = $('duracion').value.split('-');
+    dmin = parseInt(partes[0]); dmax = parseInt(partes[1]);
+  }
+  const medios = [...document.querySelectorAll('.medio-check:checked')]
+    .map(c => c.value);
+  const qs = new URLSearchParams({
+    clips: parseInt($('clips').value) || 5,
+    rango_min: dmin, rango_max: dmax,
+    minutos: parseFloat($('minutos').value) || 5,
+    medios: (medios.length ? medios : ['Sin marca']).join(',')});
+  const fd = new FormData();
+  fd.append('video', f);
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/subir?' + qs.toString());
+  xhr.upload.onprogress = e => {
+    if (e.lengthComputable)
+      $('subida_estado').textContent =
+        'Subiendo… ' + Math.round(e.loaded / e.total * 100) + '%';
+  };
+  xhr.onload = () => {
+    let r = {};
+    try { r = JSON.parse(xhr.responseText || '{}'); } catch (e) {}
+    if (r.error) { alert(r.error); $('subida_estado').textContent = ''; }
+    else {
+      $('subida_estado').textContent = '✅ Video agregado a la lista.';
+      $('archivo_video').value = '';
+      refrescar();
+    }
+  };
+  xhr.onerror = () => {
+    alert('No se pudo subir el video.');
+    $('subida_estado').textContent = '';
+  };
+  $('subida_estado').textContent = 'Subiendo…';
+  xhr.send(fd);
 };
 $('btn_procesar').onclick = async () => {
   await api('/api/procesar', {}); refrescar();
@@ -534,6 +776,66 @@ class Manejador(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def _manejar_subida(self):
+        """
+        POST /api/subir (v2.7, CAMBIO 8): recibe UN video de la
+        PC del usuario (multipart, por streaming) y lo deja
+        como proyecto «en cola» con la configuración vigente
+        (medios, clips y rango llegan en la URL). El proyecto
+        se procesa con el botón grande, igual que un link,
+        pero su fuente es el archivo subido: sin descarga.
+        """
+        from urllib.parse import parse_qs, urlsplit
+        import pipeline
+        params = parse_qs(urlsplit(self.path).query)
+
+        def _param(nombre, defecto=""):
+            valores = params.get(nombre)
+            return valores[0] if valores else defecto
+
+        try:
+            ruta, nombre_original = _recibir_subida(self)
+        except ValueError as e:
+            return self._json({"error": str(e)}, 400)
+        except Exception as e:  # subida rota a mitad de camino
+            return self._json(
+                {"error": f"No se pudo recibir el video: {e}"}, 400)
+        crudos = [m.strip() for m in
+                  str(_param("medios", "")).split(",") if m.strip()]
+        medios = pipeline._normalizar_medios(crudos or ["Sin marca"])
+        try:
+            rango = pipeline.validar_rango(
+                _param("rango_min", 45), _param("rango_max", 60))
+        except ValueError as e:
+            return self._json({"error": str(e)}, 400)
+        try:
+            clips_n = max(1, int(float(_param("clips", 5))))
+        except ValueError:
+            clips_n = 5
+        try:
+            minutos = float(_param("minutos", 5))
+        except ValueError:
+            minutos = 5.0
+        with _lock:
+            _proyectos.append({
+                "id": _siguiente_id[0],
+                "url": f"📁 {nombre_original}",
+                "archivo_local": ruta,
+                "nombre_original": nombre_original,
+                "medio": ", ".join(medios),
+                "medios": medios,
+                "clips": clips_n,
+                "duracion": f"{rango[0]}–{rango[1]}",
+                "rango": list(rango),
+                "minutos": minutos,
+                "estado": "en cola", "mensaje": "", "carpeta": "",
+            })
+            _siguiente_id[0] += 1
+        registrar(f"📁 Video subido desde tu PC: {nombre_original} "
+                  f"({_humano(os.path.getsize(ruta))}) — quedó como "
+                  "proyecto en la lista, listo para procesar.")
+        self._json({"ok": True, "creados": 1})
+
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             cuerpo = PAGINA.encode("utf-8")
@@ -557,6 +859,8 @@ class Manejador(BaseHTTPRequestHandler):
             self._json({"error": "no encontrado"}, 404)
 
     def do_POST(self):
+        if self.path.split("?")[0] == "/api/subir":
+            return self._manejar_subida()
         datos = self._leer_json()
         if self.path == "/api/agregar":
             import pipeline
@@ -574,8 +878,20 @@ class Manejador(BaseHTTPRequestHandler):
                 if not url:
                     continue
                 try:
-                    duracion = pipeline.validar_duracion(
-                        datos.get("duracion", 59))
+                    # v2.7: la duración es un RANGO (rango_min/
+                    # rango_max). Se sigue aceptando la
+                    # «duracion» fija de antes por compatibilidad.
+                    if datos.get("rango_min") is not None or \
+                            datos.get("rango_max") is not None:
+                        rango = pipeline.validar_rango(
+                            datos.get("rango_min", 45),
+                            datos.get("rango_max", 60))
+                    elif datos.get("rango"):
+                        rango = pipeline.validar_rango(
+                            str(datos["rango"]))
+                    else:
+                        rango = pipeline.validar_rango(
+                            datos.get("duracion", 59))
                 except ValueError as e:
                     return self._json({"error": str(e)}, 400)
                 with _lock:
@@ -584,7 +900,8 @@ class Manejador(BaseHTTPRequestHandler):
                         "medio": ", ".join(medios),
                         "medios": medios,
                         "clips": max(1, int(datos.get("clips", 5))),
-                        "duracion": duracion,
+                        "duracion": f"{rango[0]}–{rango[1]}",
+                        "rango": list(rango),
                         "minutos": float(datos.get("minutos", 5)),
                         "estado": "en cola", "mensaje": "", "carpeta": "",
                     })
@@ -707,7 +1024,7 @@ class Manejador(BaseHTTPRequestHandler):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Reels ACN Studio — web local")
+    ap = argparse.ArgumentParser(description="Korteo — web local")
     ap.add_argument("--puerto", type=int, default=PUERTO_DEFECTO)
     ap.add_argument("--sin-navegador", action="store_true",
                     help="No abrir el navegador (pruebas)")
@@ -723,7 +1040,7 @@ def main():
             webbrowser.open(f"http://127.0.0.1:{args.puerto}")
         return
     url = f"http://127.0.0.1:{args.puerto}"
-    registrar(f"Reels ACN Studio listo en {url}")
+    registrar(f"Korteo listo en {url}")
     registrar(f"Carpeta de salida: {_estado['salida']}")
     if not args.sin_navegador:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()

@@ -83,16 +83,29 @@ def transcribir(video, carpeta_tmp, nombre_modelo="medium",
     modelo = _cargar_modelo(nombre_modelo, log)
     if log:
         log("Transcribiendo el video completo (español)…")
+    # word_timestamps (v2.7): los tiempos POR PALABRA alimentan
+    # los subtítulos cortos de 2 líneas × 3-4 palabras y el cierre
+    # de cada reel al final de una frase completa (rangos de
+    # duración con sentido completo).
     segmentos_gen, _info = modelo.transcribe(
         audio, language="es", beam_size=5, vad_filter=True,
+        word_timestamps=True,
         vad_parameters={"min_silence_duration_ms": 500})
     segmentos = []
     for s in segmentos_gen:
         if cancel_event is not None and cancel_event.is_set():
             from clips import Cancelado
             raise Cancelado("Cancelado durante la transcripción.")
+        palabras = []
+        for w in (getattr(s, "words", None) or []):
+            texto_w = (w.word or "").strip()
+            if texto_w:
+                palabras.append({"start": float(w.start),
+                                 "end": float(w.end),
+                                 "word": texto_w})
         segmentos.append({"start": float(s.start), "end": float(s.end),
-                          "text": (s.text or "").strip()})
+                          "text": (s.text or "").strip(),
+                          "words": palabras})
         if progreso and duracion > 0:
             progreso(min(0.99, s.end / duracion),
                      "Transcribiendo… %d%%" % int(100 * s.end / duracion))

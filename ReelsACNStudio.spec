@@ -1,6 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-ReelsACNStudio.spec — PyInstaller onefile para «Reels ACN Studio.exe».
+ReelsACNStudio.spec — PyInstaller onefile para «Korteo.exe»
+(la app se llama Korteo desde la v2.7; el nombre del .spec se
+mantiene porque el workflow lo invoca por este nombre).
 
 - Un solo archivo .exe, con consola visible (es el registro de la app).
 - Incluye: logos de marcas (marcas/), ffmpeg.exe y ffprobe.exe (bin/,
@@ -18,7 +20,7 @@ binaries = [("bin/ffmpeg.exe", "bin"), ("bin/ffprobe.exe", "bin")]
 hiddenimports = []
 
 for _pkg in ("faster_whisper", "ctranslate2", "av", "tokenizers",
-             "yt_dlp", "cv2", "curl_cffi"):
+             "yt_dlp", "cv2", "curl_cffi", "PIL"):
     try:
         _d, _b, _h = collect_all(_pkg)
         datas += _d
@@ -47,7 +49,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="Reels ACN Studio",
+    name="Korteo",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

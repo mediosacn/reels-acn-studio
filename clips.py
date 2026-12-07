@@ -29,6 +29,13 @@ clips.py — Detección de los mejores momentos y corte de reels verticales.
   codificación de prueba de hay_nvenc() funciona, con respaldo
   automático a libx264 por reel si NVENC falla en runtime.
 - Subtítulos quemados desde la transcripción del clip.
+- v2.7 (cinco cambios de José): la marca sin logo es el @ del
+  medio en texto; subtítulos en cues cortas de máximo 2 líneas
+  × 3-4 palabras con los tiempos por palabra, teñidos con el
+  COLOR de acento de cada marca; las ventanas de los reels se
+  eligen por RANGOS de duración (45-60 / 60-90) y cierran
+  siempre al final de una frase completa (ver
+  detectar_momentos).
 - Salida: yuv420p, rango TV, +faststart (verificado con ffprobe).
 """
 import os
@@ -207,35 +214,135 @@ def _puntuar(texto, duracion):
     return puntos
 
 
-def detectar_momentos(segmentos, duracion_total, n_clips, dur_clip):
+_FIN_FRASE = re.compile(r"[.!?…]\s*$")
+
+
+def frases_con_tiempos(segmentos):
     """
-    segmentos: lista de dicts {start, end, text} de TODO el video.
-    Devuelve hasta n_clips ventanas {start, end, texto, puntos},
-    ordenadas de mejor a peor puntuación, sin solaparse.
+    Frases COMPLETAS con sus tiempos (v2.7): parte la transcripción
+    en frases usando los tiempos POR PALABRA de Whisper cuando
+    están (cada frase termina donde la palabra cierra con
+    . ! ? … o donde termina el segmento); sin palabras, reparte
+    el tiempo del segmento entre sus frases por longitud de texto.
+    Devuelve [{start, end, text}] en orden.
     """
+    frases = []
+    for seg in segmentos or []:
+        palabras = seg.get("words") or []
+        if palabras:
+            actual = []
+            for w in palabras:
+                actual.append(w)
+                if _FIN_FRASE.search(w["word"] or ""):
+                    frases.append({
+                        "start": actual[0]["start"],
+                        "end": actual[-1]["end"],
+                        "text": " ".join(x["word"] for x in actual)})
+                    actual = []
+            if actual:  # el segmento cierra la frase aunque no haya punto
+                frases.append({
+                    "start": actual[0]["start"],
+                    "end": actual[-1]["end"],
+                    "text": " ".join(x["word"] for x in actual)})
+        else:
+            texto = (seg.get("text") or "").strip()
+            if not texto:
+                continue
+            partes = [p.strip() for p in
+                      re.split(r"(?<=[.!?…])\s+", texto) if p.strip()]
+            if not partes:
+                partes = [texto]
+            dur_seg = max(0.1, seg["end"] - seg["start"])
+            total = sum(len(p) for p in partes) or 1
+            t = seg["start"]
+            for p in partes:
+                d = dur_seg * len(p) / total
+                frases.append({"start": t, "end": min(seg["end"], t + d),
+                               "text": p})
+                t += d
+    return [f for f in frases if f["end"] > f["start"]]
+
+
+def detectar_momentos(segmentos, duracion_total, n_clips, dur_min,
+                      dur_max=None, log=None):
+    """
+    segmentos: lista de dicts {start, end, text, words} de TODO el
+    video. Devuelve hasta n_clips ventanas {start, end, texto,
+    puntos}, ordenadas de mejor a peor puntuación, sin solaparse.
+
+    DURACIÓN POR RANGOS CON SENTIDO COMPLETO (v2.7 — pedido de
+    José): la ventana EMPIEZA al inicio de una frase y TERMINA al
+    final de una frase/idea completa que caiga dentro del rango
+    [dur_min, dur_max]: si la idea se completa antes del mínimo,
+    se extiende con la siguiente idea completa hasta entrar en
+    rango sin pasar el máximo; si una frase cruzaría el máximo,
+    se termina en la frase completa anterior si queda ≥ mínimo
+    (o muy cerca, ≥ 85 % del mínimo); si ni eso es posible, la
+    ventana se ajusta lo más cercano posible al rango y queda
+    anotado en el registro. Nunca se corta a media frase salvo
+    ese último recurso.
+    """
+    if dur_max is None:
+        dur_max = dur_min
+    dur_min = float(dur_min)
+    dur_max = max(float(dur_max), dur_min)
     if duracion_total <= 0:
         return []
-    if duracion_total <= dur_clip + 2:
+    if duracion_total <= dur_max + 2:
         texto = " ".join(s["text"] for s in segmentos)
         return [{"start": 0.0, "end": duracion_total, "texto": texto,
                  "puntos": 1.0}]
 
+    frases = frases_con_tiempos(segmentos)
     candidatas = []
-    if segmentos:
-        for i, seg in enumerate(segmentos):
-            inicio = seg["start"]
-            fin = inicio
-            textos = []
-            for seg2 in segmentos[i:]:
-                fin = seg2["end"]
-                textos.append(seg2["text"])
-                if fin - inicio >= dur_clip:
-                    break
-            if fin - inicio > dur_clip * 1.3:      # ventana demasiado larga
-                fin = inicio + dur_clip
+    ajustes = 0
+    if frases:
+        for i, frase in enumerate(frases):
+            inicio = frase["start"]
+            fin = frase["end"]
+            textos = [frase["text"]]
+            j = i
+            # Extender idea a idea hasta entrar en el rango
+            while fin - inicio < dur_min and j + 1 < len(frases):
+                j += 1
+                fin = frases[j]["end"]
+                textos.append(frases[j]["text"])
+            if fin - inicio > dur_max:
+                if j > i:
+                    fin_prev = frases[j - 1]["end"]
+                    if fin_prev - inicio >= dur_min:
+                        fin, textos = fin_prev, textos[:-1]
+                    elif fin_prev - inicio >= dur_min * 0.85:
+                        fin, textos = fin_prev, textos[:-1]
+                        ajustes += 1
+                        if log:
+                            log(f"  Momento en {inicio:.0f}s: cierra "
+                                f"con la idea completa en "
+                                f"{fin - inicio:.0f}s (justo bajo el "
+                                f"mínimo de {dur_min:.0f}s) para no "
+                                "cortar la frase siguiente.")
+                    else:
+                        fin = inicio + dur_max
+                        ajustes += 1
+                        if log:
+                            log(f"  Momento en {inicio:.0f}s: una "
+                                "frase cruza todo el rango; se "
+                                f"ajusta a {dur_max:.0f}s (lo más "
+                                "cercano posible).")
+                else:
+                    # Una sola frase más larga que el máximo entero
+                    fin = inicio + dur_max
+                    ajustes += 1
+                    if log:
+                        log(f"  Momento en {inicio:.0f}s: la frase "
+                            f"dura más que el máximo; se ajusta a "
+                            f"{dur_max:.0f}s.")
             if fin > duracion_total:
                 fin = duracion_total
-            if fin - inicio < min(10, dur_clip * 0.4):  # demasiado corta
+            if fin - inicio < dur_min * 0.85:
+                # No alcanza el rango (p. ej. empieza tan cerca
+                # del final que no caben las frases): no es un
+                # reel válido.
                 continue
             texto = " ".join(textos)
             candidatas.append({
@@ -245,11 +352,13 @@ def detectar_momentos(segmentos, duracion_total, n_clips, dur_clip):
             })
     if not candidatas:
         # Sin transcripción útil: ventanas repartidas por todo el video
+        objetivo = min(dur_max, max(dur_min, (dur_min + dur_max) / 2.0))
         paso = duracion_total / max(n_clips, 1)
         for k in range(n_clips):
             ini = k * paso
             candidatas.append({"start": round(ini, 2),
-                               "end": round(min(ini + dur_clip, duracion_total), 2),
+                               "end": round(min(ini + objetivo,
+                                                duracion_total), 2),
                                "texto": "", "puntos": 0.0})
 
     candidatas.sort(key=lambda c: -c["puntos"])
@@ -276,8 +385,143 @@ def _ass_escape(texto):
         .replace("\n", " ").strip()
 
 
-def crear_ass(segmentos, inicio_clip, ruta_ass):
-    """ASS con los subtítulos del clip (tiempos relativos al inicio del clip)."""
+def _ass_color(hex_web):
+    """«#RRGGBB» → color ASS «&H00BBGGRR». None si no es válido."""
+    if not hex_web:
+        return None
+    h = str(hex_web).strip().lstrip("#")
+    if len(h) != 6:
+        return None
+    try:
+        r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        return None
+    return "&H00%02X%02X%02X" % (b, g, r)
+
+
+# Subtítulos v2.7 (pedido de José): cada cue en pantalla tiene
+# como máximo 2 LÍNEAS y cada línea 3-4 PALABRAS (según el
+# tamaño): cues cortas de 6-8 palabras armadas con los tiempos
+# POR PALABRA de Whisper, respetando los tiempos reales de la
+# voz. Y cada marca tiñe los subtítulos con SU color de acento.
+PALABRAS_POR_CUE_MIN = 6
+PALABRAS_POR_CUE_MAX = 8
+
+
+def _dividir_lineas(palabras):
+    """
+    Reparte las palabras de una cue en 1 o 2 líneas de 3-4
+    palabras (la última línea de la última cue puede quedar
+    más corta: es el resto final de la voz). Equilibra por
+    longitud de texto cuando hay dos opciones válidas.
+    """
+    n = len(palabras)
+    if n <= 4:
+        return [" ".join(palabras)]
+    cortes = [k for k in (3, 4) if 2 <= n - k <= 4]
+    if not cortes:
+        cortes = [n // 2]
+
+    def _peso(k):
+        a = len(" ".join(palabras[:k]))
+        b = len(" ".join(palabras[k:]))
+        return abs(a - b)
+
+    k = min(cortes, key=_peso)
+    return [" ".join(palabras[:k]), " ".join(palabras[k:])]
+
+
+def _cues_del_clip(segmentos, inicio_clip, fin_clip):
+    """
+    Cues de subtítulo del clip [{start, end, lineas}] con
+    tiempos RELATIVOS al inicio del clip. Usa los tiempos por
+    palabra; sin palabras, reparte el texto de cada segmento en
+    trozos de 6-8 palabras con tiempos proporcionales.
+    """
+    palabras = []
+    for s in segmentos or []:
+        for w in (s.get("words") or []):
+            if w["end"] > inicio_clip and w["start"] < fin_clip:
+                palabras.append(w)
+    if not palabras:
+        # Respaldo sin tiempos por palabra: trozos proporcionales
+        for s in segmentos or []:
+            texto = (s.get("text") or "").split()
+            if not texto:
+                continue
+            ini = max(inicio_clip, s["start"])
+            fin = min(fin_clip, s["end"])
+            if fin <= ini:
+                continue
+            dur = fin - ini
+            for k in range(0, len(texto), PALABRAS_POR_CUE_MAX):
+                trozo = texto[k:k + PALABRAS_POR_CUE_MAX]
+                t0 = ini + dur * k / len(texto)
+                t1 = ini + dur * (k + len(trozo)) / len(texto)
+                palabras.append({"start": t0, "end": t1,
+                                 "word": " ".join(trozo),
+                                 "_grupo": True})
+        # Los «grupos» ya vienen de 8 palabras: se tratan como
+        # palabras sueltas falsas para reusar el mismo armado.
+        expandidas = []
+        for g in palabras:
+            sueltas = g["word"].split()
+            d = (g["end"] - g["start"]) / max(1, len(sueltas))
+            for i, p in enumerate(sueltas):
+                expandidas.append({"start": g["start"] + i * d,
+                                   "end": g["start"] + (i + 1) * d,
+                                   "word": p})
+        palabras = expandidas
+    palabras.sort(key=lambda w: w["start"])
+
+    cues = []
+    actual = []
+    for i, w in enumerate(palabras):
+        actual.append(w)
+        n = len(actual)
+        siguiente = palabras[i + 1] if i + 1 < len(palabras) else None
+        cerrar = n >= PALABRAS_POR_CUE_MAX
+        if not cerrar and n >= PALABRAS_POR_CUE_MIN:
+            if _FIN_FRASE.search(w["word"] or ""):
+                cerrar = True
+            elif siguiente is not None and \
+                    siguiente["start"] - w["end"] > 1.0:
+                cerrar = True  # pausa larga de la voz
+            elif siguiente is not None and \
+                    siguiente["start"] - actual[0]["start"] > 4.5:
+                cerrar = True  # la cue ya dura demasiado
+        if cerrar:
+            cues.append(actual)
+            actual = []
+    if actual:
+        cues.append(actual)
+
+    salida = []
+    for grupo in cues:
+        ini = max(0.0, grupo[0]["start"] - inicio_clip)
+        fin = max(ini + 0.8, grupo[-1]["end"] - inicio_clip + 0.12)
+        textos = [g["word"] for g in grupo]
+        salida.append({"start": ini, "end": fin,
+                       "lineas": _dividir_lineas(textos)})
+    return salida
+
+
+def crear_ass(segmentos, inicio_clip, ruta_ass, medio=None, fin_clip=None):
+    """
+    ASS con los subtítulos del clip (tiempos relativos al inicio
+    del clip). Formato v2.7: cues cortas de máximo 2 líneas ×
+    3-4 palabras, con los tiempos reales de la voz. Si `medio`
+    tiene color de acento (marcas.py), el texto del subtítulo
+    va en ESE color (contorno negro fuerte para que se lea):
+    cada marca se ve diferente. Sin color definido: blanco.
+    """
+    if fin_clip is None:
+        fin_clip = max((s["end"] for s in segmentos), default=inicio_clip)
+    color = None
+    if medio:
+        import marcas as marcas_mod
+        color = _ass_color(marcas_mod.color_medio(medio))
+    primario = color or "&H00FFFFFF"
     lineas = [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -289,33 +533,20 @@ def crear_ass(segmentos, inicio_clip, ruta_ass):
         "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
         "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding",
-        "Style: ACN,Arial,64,&H00FFFFFF,&H0000FFFF,&H00000000,&H96000000,"
-        "-1,0,0,0,100,100,0,0,1,4,1,2,60,60,260,1",
+        "Style: ACN,Arial,60,%s,%s,&H00000000,&H96000000,"
+        "-1,0,0,0,100,100,0,0,1,5,2,2,60,60,260,1" % (primario, primario),
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, "
         "MarginV, Effect, Text",
     ]
-    for s in segmentos:
-        ini = max(0.0, s["start"] - inicio_clip)
-        fin = max(ini + 0.3, s["end"] - inicio_clip)
-        texto = _ass_escape(s["text"])
-        if not texto:
+    for cue in _cues_del_clip(segmentos, inicio_clip, fin_clip):
+        texto_ass = "\\N".join(_ass_escape(l) for l in cue["lineas"])
+        if not texto_ass.strip():
             continue
-        # Partir líneas largas en bloques de ~32 caracteres
-        palabras = texto.split()
-        bloques, actual = [], ""
-        for p in palabras:
-            if len(actual) + len(p) + 1 > 32 and actual:
-                bloques.append(actual)
-                actual = p
-            else:
-                actual = (actual + " " + p).strip()
-        if actual:
-            bloques.append(actual)
-        texto_ass = "\\N".join(bloques[:3])
         lineas.append("Dialogue: 0,%s,%s,ACN,,0,0,0,,%s" %
-                      (_ass_tiempo(ini), _ass_tiempo(fin), texto_ass))
+                      (_ass_tiempo(cue["start"]), _ass_tiempo(cue["end"]),
+                       texto_ass))
     with open(ruta_ass, "w", encoding="utf-8") as f:
         f.write("\n".join(lineas))
     return ruta_ass
@@ -326,6 +557,226 @@ def _ruta_para_filtro(ruta):
     r = os.path.abspath(ruta).replace("\\", "/")
     r = r.replace(":", "\\:").replace("'", "\\'")
     return r
+
+
+# ---------------------------------------------------------------- portada
+def _fuentes_titulo():
+    """Rutas candidatas de una fuente TrueType en negrita (Windows
+    y Linux) para dibujar el título de la portada con PIL."""
+    return [
+        "C:/Windows/Fonts/arialbd.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    ]
+
+
+def _color_rgb(hex_web):
+    """«#RRGGBB» → (R, G, B). Negro si no es válido."""
+    if hex_web:
+        h = str(hex_web).strip().lstrip("#")
+        if len(h) == 6:
+            try:
+                return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+            except ValueError:
+                pass
+    return (230, 57, 70)
+
+
+def _dibujar_titulo(img_bgr, titulo, medio):
+    """
+    Dibuja sobre el fotograma (BGR de OpenCV, 1080x1920) la banda
+    inferior de la portada: franja del color de acento de la
+    marca, su @ y el TÍTULO del reel en blanco grande y legible.
+    La banda va ABAJO para no tapar la cara (que suele estar en
+    el centro/arriba). Con PIL (respeta las tildes); si PIL no
+    está, respaldo con Hershey sin tildes. Devuelve la imagen.
+    """
+    import numpy as np
+    alto, ancho = img_bgr.shape[:2]
+    acento_hex = None
+    usuario = None
+    if medio:
+        import marcas as marcas_mod
+        acento_hex = marcas_mod.color_medio(medio)
+        usuario = marcas_mod.usuario_medio(medio)
+    acento = _color_rgb(acento_hex)
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except Exception:
+        return _dibujar_titulo_cv2(img_bgr, titulo, usuario, acento)
+    img = Image.fromarray(img_bgr[:, :, ::-1].copy())
+    d = ImageDraw.Draw(img, "RGBA")
+    margen = 64
+    ancho_texto = ancho - margen * 2
+
+    def _fuente(tam):
+        for ruta in _fuentes_titulo():
+            if os.path.isfile(ruta):
+                try:
+                    return ImageFont.truetype(ruta, tam)
+                except Exception:
+                    continue
+        return ImageFont.load_default()
+
+    def _envolver(texto, fuente):
+        lineas, actual = [], ""
+        for palabra in texto.split():
+            prueba = (actual + " " + palabra).strip()
+            if d.textlength(prueba, font=fuente) <= ancho_texto or \
+                    not actual:
+                actual = prueba
+            else:
+                lineas.append(actual)
+                actual = palabra
+        if actual:
+            lineas.append(actual)
+        return lineas
+
+    tam = 96
+    while tam >= 56:
+        fuente = _fuente(tam)
+        lineas = _envolver(titulo or "", fuente)
+        if len(lineas) <= 4:
+            break
+        tam -= 8
+    fuente = _fuente(tam)
+    lineas = _envolver(titulo or "", fuente)[:4]
+    paso = int(tam * 1.18)
+    alto_lineas = paso * len(lineas)
+    alto_usuario = 58 if usuario else 0
+    alto_banda = 44 + alto_usuario + alto_lineas + 48
+    y0 = alto - alto_banda
+    # Banda inferior opaca (tapa el subtítulo quemado del
+    # propio fotograma) + franja de acento arriba
+    d.rectangle([0, y0, ancho, alto], fill=(0, 0, 0, 255))
+    d.rectangle([0, y0, ancho, y0 + 16],
+                fill=acento + (255,))
+    y = y0 + 40
+    if usuario:
+        f_u = _fuente(46)
+        d.text((margen, y), usuario, font=f_u, fill=acento + (255,))
+        y += alto_usuario
+    for linea in lineas:
+        d.text((margen, y), linea, font=fuente,
+               fill=(255, 255, 255, 255))
+        y += paso
+    return np.ascontiguousarray(
+        np.array(img)[:, :, ::-1], dtype=np.uint8)
+
+
+def _dibujar_titulo_cv2(img_bgr, titulo, usuario, acento):
+    """Respaldo sin PIL: banda + título con Hershey (sin tildes)."""
+    import unicodedata
+
+    def _sin_tildes(s):
+        return "".join(c for c in unicodedata.normalize("NFD", s or "")
+                       if unicodedata.category(c) != "Mn")
+
+    import cv2
+    alto, ancho = img_bgr.shape[:2]
+    acento_bgr = (acento[2], acento[1], acento[0])
+    palabras = _sin_tildes(titulo).split()
+    lineas, actual = [], ""
+    for p in palabras:
+        if len(actual) + len(p) + 1 > 24 and actual:
+            lineas.append(actual)
+            actual = p
+        else:
+            actual = (actual + " " + p).strip()
+    if actual:
+        lineas.append(actual)
+    lineas = lineas[:4]
+    alto_banda = 150 + 92 * len(lineas) + (70 if usuario else 0)
+    y0 = alto - alto_banda
+    img = img_bgr.copy()
+    cv2.rectangle(img, (0, y0), (ancho, alto), (0, 0, 0), -1)
+    cv2.rectangle(img, (0, y0), (ancho, y0 + 16), acento_bgr, -1)
+    y = y0 + 78
+    if usuario:
+        cv2.putText(img, _sin_tildes(usuario), (64, y),
+                    cv2.FONT_HERSHEY_DUPLEX, 1.5, acento_bgr, 3,
+                    cv2.LINE_AA)
+        y += 70
+    for linea in lineas:
+        cv2.putText(img, linea, (64, y + 62),
+                    cv2.FONT_HERSHEY_DUPLEX, 2.1, (255, 255, 255), 5,
+                    cv2.LINE_AA)
+        y += 92
+    return img
+
+
+def crear_portada(ruta_reel, titulo, medio, ruta_salida, log=None):
+    """
+    PORTADA DEL REEL (v2.7 — CAMBIO 6 de José): crea el JPG
+    1080x1920 que va JUNTO al reel (reel-01.mp4 →
+    reel-01-portada.jpg). El fotograma se elige entre 5
+    candidatos repartidos por el reel: gana el más NÍTIDO
+    (varianza del Laplaciano con OpenCV), con premio si se
+    detecta la cara de la persona; así se evitan fotogramas
+    borrosos o de transición. Encima va el TÍTULO del reel en
+    el estilo de la marca (su color de acento y su @), en una
+    banda inferior que no tapa la cara.
+    NUNCA lanza: si algo falla, lo anota y devuelve None (el
+    reel ya está hecho; la portada es un extra).
+    """
+    try:
+        import cv2
+        cap = cv2.VideoCapture(ruta_reel)
+        if not cap.isOpened():
+            raise RuntimeError("no se pudo abrir el reel")
+        n = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        dur = (n / fps) if n else 0.0
+        if dur <= 0:
+            dur = duracion_video(ruta_reel)
+        cascada = None
+        try:
+            c = cv2.CascadeClassifier(os.path.join(
+                cv2.data.haarcascades,
+                "haarcascade_frontalface_default.xml"))
+            if not c.empty():
+                cascada = c
+        except Exception:
+            cascada = None
+        mejor = None  # (puntaje, frame)
+        for frac in (0.18, 0.35, 0.5, 0.65, 0.82):
+            cap.set(cv2.CAP_PROP_POS_MSEC, dur * frac * 1000.0)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                continue
+            gris = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            nitidez = float(cv2.Laplacian(gris, cv2.CV_64F).var())
+            puntaje = nitidez
+            if cascada is not None:
+                caras = cascada.detectMultiScale(
+                    gris, scaleFactor=1.1, minNeighbors=5,
+                    minSize=(80, 80))
+                if len(caras):
+                    puntaje *= 1.6  # premio: la persona se ve
+            if mejor is None or puntaje > mejor[0]:
+                mejor = (puntaje, frame)
+        cap.release()
+        if mejor is None:
+            raise RuntimeError("sin fotogramas aprovechables")
+        frame = mejor[1]
+        if frame.shape[1] != ANCHO or frame.shape[0] != ALTO:
+            frame = cv2.resize(frame, (ANCHO, ALTO),
+                               interpolation=cv2.INTER_LANCZOS4)
+        frame = _dibujar_titulo(frame, titulo, medio)
+        if not cv2.imwrite(ruta_salida, frame,
+                           [cv2.IMWRITE_JPEG_QUALITY, 88]):
+            raise RuntimeError("no se pudo guardar el JPG")
+        if log:
+            log(f"  Portada creada: {os.path.basename(ruta_salida)} "
+                f"(fotograma nítido, nitidez {mejor[0]:.0f})")
+        return ruta_salida
+    except Exception as e:  # la portada nunca mata el proyecto
+        if log:
+            log(f"  ⚠️ No se pudo crear la portada de "
+                f"{os.path.basename(ruta_reel)}: {e}")
+        return None
 
 
 # ------------------------------------------------- recorte inteligente
@@ -501,9 +952,10 @@ def calcular_trayectoria(video, inicio, dur, log=None, cancel_event=None,
 # ------------------------------------------------------------------ marca
 def _png_marca_texto(nombre, ruta_png):
     """
-    Genera un PNG transparente con el NOMBRE del medio en texto limpio
-    (franja oscura semitransparente + letras blancas), con OpenCV
-    (sin dependencias nuevas). Se usa cuando el medio no tiene logo.
+    Genera un PNG transparente con un texto limpio (franja oscura
+    semitransparente + letras blancas), con OpenCV (sin
+    dependencias nuevas). Se usa cuando el medio no tiene logo:
+    el texto es su USUARIO con @ (v2.7, ej.: «@feypolitica»).
     """
     import cv2
     import numpy as np
@@ -523,8 +975,9 @@ def _png_marca_texto(nombre, ruta_png):
 def _preparar_marca(medio, ruta_tmp_dir, log=None):
     """
     Devuelve la ruta PNG de la marca del medio (logo real si existe en
-    la carpeta «marcas»; si no, el nombre en texto), o None si el
-    proyecto va «Sin marca».
+    la carpeta «marcas»; si no, su USUARIO con @ en texto — v2.7,
+    pedido de José: «si una marca no tiene logo, que su logo sea
+    ejemplo @feypolitica»), o None si el proyecto va «Sin marca».
     """
     if not medio or medio == "Sin marca":
         return None
@@ -534,30 +987,36 @@ def _preparar_marca(medio, ruta_tmp_dir, log=None):
         if log:
             log(f"  Marca: logo de {medio} ({os.path.basename(logo)})")
         return logo
+    texto = marcas_mod.usuario_medio(medio) or medio
     ruta = os.path.join(ruta_tmp_dir, "marca-texto.png")
-    _png_marca_texto(medio, ruta)
+    _png_marca_texto(texto, ruta)
     if log:
-        log(f"  Marca: nombre de {medio} en texto (sin logo en la "
-            "carpeta marcas)")
+        log(f"  Marca: {texto} en texto (ese medio no tiene logo "
+            "en la carpeta marcas; su «logo» es su @)")
     return ruta
 
 
 # ------------------------------------------------------------------- corte
 def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
-                usar_nvenc=False, cancel_event=None, log=None, medio=None):
+                usar_nvenc=False, cancel_event=None, log=None, medio=None,
+                medio_subtitulos=None):
     """
     Corta un reel vertical 1080x1920 A PANTALLA COMPLETA: encuadre
     9:16 FIJO centrado en la persona (sin fondo difuminado, sin paneo
     y sin cortar cabezas: la ventana conserva la altura completa) y
     subtítulos quemados. Si `medio` trae marca, la pone como marca
-    de agua en el CENTRO (logo de la carpeta marcas o el nombre en
+    de agua en el CENTRO (logo de la carpeta marcas o su @ en
     texto); en el flujo multimarca se llama con medio=None para el
     máster limpio y la marca se aplica después con aplicar_marca().
-    Verifica el resultado con ffprobe.
+    `medio_subtitulos` (v2.7) tiñe SOLO los subtítulos con el
+    color de acento de ese medio, sin poner su logo: así cada
+    marca tiene sus subtítulos de su color aunque el máster se
+    corte sin marca. Verifica el resultado con ffprobe.
     """
     inicio = ventana["start"]
     dur = ventana["end"] - ventana["start"]
-    crear_ass(segmentos, inicio, ruta_ass)
+    crear_ass(segmentos, inicio, ruta_ass,
+              medio=medio_subtitulos or medio, fin_clip=ventana["end"])
 
     tray, cw, ch, _fuente = calcular_trayectoria(
         video, inicio, dur, log=log, cancel_event=cancel_event)
@@ -647,7 +1106,8 @@ def aplicar_marca(video_master, ruta_salida, medio, usar_nvenc=False,
     """
     MULTIMARCA (v2.2): produce la versión de UN medio a partir del
     reel MÁSTER limpio (ya cortado, con subtítulos y encuadre fijo),
-    poniendo encima su logo (carpeta «marcas») o su nombre en texto.
+    poniendo encima su logo (carpeta «marcas») o su @ en texto
+    (v2.7: sin logo, la marca es el usuario con @ del medio).
     v2.4 (pedido de José): la marca va como MARCA DE AGUA EN EL
     CENTRO de la pantalla (centrada horizontal y verticalmente),
     ~38 % del ancho y opacidad ~0.75, para que se vea la marca sin
