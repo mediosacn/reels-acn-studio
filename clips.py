@@ -19,28 +19,33 @@ clips.py — Detección de los mejores momentos y corte de reels verticales.
   COMPLETA del video original, así que NUNCA se cortan caras ni
   cabezas por arriba o por abajo. Si OpenCV no está disponible,
   se usa la ventana central (sigue siendo pantalla completa).
-  (En v2.8 este encuadre fijo queda como RESPALDO: se usa cuando
-  no se detecta una cara de forma fiable; ver lo siguiente.)
-- v2.8 (tres cambios de José, 2026-12-07):
-  1) SEGUIMIENTO SUAVE: si hay UNA cara fiable durante la
-     ventana, la ventana 9:16 la sigue DESLIZÁNDOSE (trayectoria
-     muestreada cada 0.4 s, mediana + promedio móvil + velocidad
-     máxima limitada: nunca salta), para que la persona quede
-     siempre encuadrada aunque se mueva mucho. La ventana sigue
-     usando todo el alto: no se cortan cabezas.
-  2) DOS PERSONAS: si hay DOS caras persistentes, el reel se
-     divide en dos mitades (1080x960): ARRIBA quien HABLA
-     (medido por el movimiento de su boca; si no es concluyente,
-     la cara más grande) y abajo la otra, cada una con su
-     propio seguimiento suave. La decisión es por ventana de
-     reel: la composición no parpadea entre modos.
-  3) LOGO QUE SE MUEVE + WEB: en los medios CON logo, el logo
-     lleva debajo, pegada, la dirección de su página web en
-     texto pequeño, y el conjunto cambia de posición cada 3 s
-     en ciclo (centro → abajo-derecha → abajo-izquierda →
-     medio-derecha → medio-izquierda), NUNCA en la zona de
-     arriba. Las marcas sin logo (su @ en texto) quedan como
-     hoy: texto centrado fijo.
+  (Ese encuadre fijo de la v2.2 sigue siendo el RESPALDO: se usa
+  cuando el análisis por tomas no puede correr; ver lo siguiente.)
+- v2.9 (correcciones de José, 2026-12-08, sobre la v2.8 — el
+  seguimiento suave y el logo móvil de la v2.8 NO le gustaron y
+  quedan ELIMINADOS):
+  1) ENCUADRE FIJO POR TOMAS, CON REENCUADRE AL CAMBIAR LA
+     CÁMARA: nada de seguir a la persona. Dentro de la ventana
+     se detectan los CAMBIOS DE CÁMARA (cortes de escena) y cada
+     toma se encuadra UNA SOLA VEZ y queda FIJA durante toda la
+     toma, aunque la persona mueva la cabeza. Así, cuando el
+     video cambia de cámara, la persona NUEVA queda centrada en
+     su tramo (con un solo encuadre para todo el reel quedaba
+     fuera del cuadro). Si en una toma hay DOS personas
+     persistentes, esa toma va en pantalla dividida FIJA
+     (1080x960 por mitad; ARRIBA quien HABLA, por el movimiento
+     de su boca; si no es concluyente, la cara más grande).
+  2) LOGO FIJO, DOMINIO MÓVIL: el logo vuelve a quedar FIJO
+     todo el reel, un poco MÁS ABAJO del centro (centro vertical
+     al 58 % del alto), como siempre en tamaño y transparencia.
+     Lo que se mueve es el DOMINIO del medio (mediosacn.com y
+     demás, solo medios CON logo y web): texto pequeño que va
+     SOLO y cambia de lugar cada 3 s por los BORDES (arriba-
+     izquierda, arriba-derecha, medio-izquierda, medio-derecha,
+     abajo-izquierda, abajo-derecha), NUNCA sobre el logo ni
+     sobre los subtítulos. Las marcas sin logo (su @ en texto)
+     quedan fijas en la misma posición que el logo, sin
+     dominio.
 - Multimarca (v2.2; reels DISTINTOS por marca en v2.5): cada
   marca corta SU máster limpio de SUS momentos (pipeline.py hace
   el reparto) y aplicar_marca() le pone su logo/nombre encima,
@@ -971,12 +976,23 @@ def calcular_trayectoria(video, inicio, dur, log=None, cancel_event=None,
     return [(0.0, dur, x, y)], cw, ch, fuente
 
 
-# ------------------------------------- v2.8: seguimiento y dos personas
-PASO_MUESTREO_V28 = 0.4     # segundos entre muestras de caras
-VEL_MAX_FRAC_V28 = 0.16     # velocidad máx. de la ventana: fracción
-                            # del ancho de la ventana por segundo
-FRACCION_PERSISTENTE_V28 = 0.5   # una cara «es persona» si aparece
-                                 # en al menos la mitad de las muestras
+# ------------------------------------- v2.9: encuadre fijo por tomas
+PASO_MUESTREO_V29 = 0.4     # segundos entre muestras de análisis
+FRACCION_PERSISTENTE_V29 = 0.5   # una cara «es persona» de la toma
+                                 # si aparece en al menos la mitad
+                                 # de las muestras de esa toma
+# Corte de cámara entre dos muestras seguidas: diferencia media
+# de imagen Y distancia de histograma por encima de AMBOS
+# umbrales. Calibrado el 2026-12-08 con los videos de la prueba
+# v2.9: el corte real dio dif=20.2 y bhatt=0.189; el vaivén de
+# cabeza más fuerte dio dif≤8.1 y bhatt≤0.05. Hay margen de
+# sobra a ambos lados: ni el movimiento normal de una persona
+# ni un zoom suave disparan un corte falso.
+UMBRAL_CORTE_DIF_V29 = 13.0
+UMBRAL_CORTE_BHATT_V29 = 0.10
+MIN_TOMA_V29 = 1.0          # ninguna toma dura menos de 1 s: los
+                            # tramos más cortos se fusionan con la
+                            # toma vecina
 
 
 def _cargar_cascadas_caras(cv2):
@@ -1063,7 +1079,7 @@ def _construir_tracks(muestras):
     for t, caras in muestras:
         pares = []
         for ti, tr in enumerate(tracks):
-            if t - tr["ultimo_t"] > PASO_MUESTREO_V28 * 4 + 0.01:
+            if t - tr["ultimo_t"] > PASO_MUESTREO_V29 * 4 + 0.01:
                 continue
             for ci, c in enumerate(caras):
                 d = ((c["cx"] - tr["cx"]) ** 2 +
@@ -1090,89 +1106,6 @@ def _construir_tracks(muestras):
     return tracks
 
 
-def _suavizar_serie(puntos, dur, paso, vel_max_seg):
-    """
-    Serie SUAVE (v2.8) a partir de puntos [(t, valor)] dispersos:
-    rejilla regular de `paso` segundos sobre [0, dur] con
-    interpolación lineal (los huecos sin detección se rellenan),
-    filtro de MEDIANA de 3, PROMEDIO MÓVIL de 5 y VELOCIDAD
-    MÁXIMA limitada a `vel_max_seg` por segundo. La ventana se
-    DESLIZA detrás de la persona: nunca salta.
-    """
-    n = max(2, int(round(dur / paso)) + 1)
-    tiempos = [min(i * paso, dur) for i in range(n)]
-    if not puntos:
-        return tiempos, [0.0] * n
-    pts = sorted(puntos)
-    vals = []
-    j = 0
-    for gt in tiempos:
-        if gt <= pts[0][0]:
-            vals.append(pts[0][1])
-            continue
-        if gt >= pts[-1][0]:
-            vals.append(pts[-1][1])
-            continue
-        while j + 1 < len(pts) and pts[j + 1][0] < gt:
-            j += 1
-        (t0, v0), (t1, v1) = pts[j], pts[j + 1]
-        f = 0.0 if t1 <= t0 else (gt - t0) / (t1 - t0)
-        vals.append(v0 + (v1 - v0) * f)
-    vals = [_mediana([vals[max(0, i - 1)], vals[i],
-                      vals[min(n - 1, i + 1)]]) for i in range(n)]
-    suaves = []
-    for i in range(n):
-        trozo = vals[max(0, i - 2):i + 3]
-        suaves.append(sum(trozo) / len(trozo))
-    tope = vel_max_seg * paso
-    for i in range(1, n):
-        d = suaves[i] - suaves[i - 1]
-        if d > tope:
-            suaves[i] = suaves[i - 1] + tope
-        elif d < -tope:
-            suaves[i] = suaves[i - 1] - tope
-    return tiempos, suaves
-
-
-def _trayectoria_track(track, dur, cw, ch, w, h):
-    """
-    Segmentos de recorte (t0, t1, x, y) que siguen a UNA persona
-    (su track) con el movimiento suave de _suavizar_serie. La
-    esquina (x, y) queda siempre LIMITADA para que la ventana
-    cw×ch no se salga del video: la persona queda dentro del
-    cuadro con margen (la cara va cerca del centro de la
-    ventana). Los tramos seguidos con la misma esquina se
-    fusionan en un solo segmento.
-    """
-    pts = track["puntos"]
-    tiempos, xs = _suavizar_serie(
-        [(t, c["cx"]) for t, c in pts], dur, PASO_MUESTREO_V28,
-        VEL_MAX_FRAC_V28 * cw)
-    if ch < h:
-        _t, ys = _suavizar_serie(
-            [(t, c["cy"]) for t, c in pts], dur, PASO_MUESTREO_V28,
-            VEL_MAX_FRAC_V28 * ch)
-    else:
-        ys = None
-    segmentos = []
-    for i in range(len(tiempos) - 1):
-        x = int(min(max(round(xs[i] - cw / 2.0), 0), w - cw))
-        if ys is None:
-            y = 0
-        else:
-            y = int(min(max(round(ys[i] - ch * 0.35), 0), h - ch))
-        t0, t1 = tiempos[i], tiempos[i + 1]
-        if segmentos and segmentos[-1][2] == x and \
-                segmentos[-1][3] == y:
-            segmentos[-1] = (segmentos[-1][0], t1, x, y)
-        else:
-            segmentos.append((t0, t1, x, y))
-    if not segmentos:
-        x = int(min(max(round(xs[0] - cw / 2.0), 0), w - cw))
-        segmentos = [(0.0, dur, x, 0)]
-    return segmentos
-
-
 def _actividad_boca(track):
     """
     Cuánto «habla» una persona en la ventana: promedio de la
@@ -1184,7 +1117,7 @@ def _actividad_boca(track):
     vals = []
     pts = track["puntos"]
     for (t0, c0), (t1, c1) in zip(pts, pts[1:]):
-        if t1 - t0 > PASO_MUESTREO_V28 * 3 + 0.01:
+        if t1 - t0 > PASO_MUESTREO_V29 * 3 + 0.01:
             continue
         b0, b1 = c0.get("boca"), c1.get("boca")
         if b0 is None or b1 is None:
@@ -1193,24 +1126,170 @@ def _actividad_boca(track):
     return sum(vals) / len(vals) if vals else 0.0
 
 
+def _histograma_mini(cv2, mini):
+    """Histograma de grises normalizado de un frame reducido:
+    junto con la diferencia media entre frames detecta los
+    cambios de cámara."""
+    hist = cv2.calcHist([mini], [0], None, [64], [0, 256])
+    cv2.normalize(hist, hist, 0, 1, cv2.NORM_MINMAX)
+    return hist
+
+
+def _limites_de_tomas(cortes, dur):
+    """
+    Convierte los instantes de corte en los límites
+    [0, ..., dur] de las tomas, fusionando las tomas más cortas
+    que MIN_TOMA_V29 con su vecina (la primera, con la
+    siguiente; las demás, con la anterior): un parpadeo de la
+    detección no crea micro-tomas.
+    """
+    limites = [0.0] + sorted(set(cortes)) + [float(dur)]
+    cambiado = True
+    while cambiado and len(limites) > 2:
+        cambiado = False
+        for i in range(len(limites) - 1):
+            if limites[i + 1] - limites[i] < MIN_TOMA_V29 - 1e-9:
+                if i == 0:
+                    del limites[1]
+                else:
+                    del limites[i]
+                cambiado = True
+                break
+    return limites
+
+
+def _tracks_persistentes(muestras_toma):
+    """
+    Personas de UNA toma: los tracks que aparecen en al menos
+    la mitad de las muestras de la toma (FRACCION_PERSISTENTE),
+    sin duplicados (dos tracks siempre pegados son la MISMA
+    persona detectada dos veces: se descarta el más débil).
+    muestras_toma: [(t, [cara, ...]), ...].
+    """
+    tracks = _construir_tracks(muestras_toma)
+    total = len(muestras_toma)
+    min_puntos = max(2, int(round(total * FRACCION_PERSISTENTE_V29)))
+    persistentes = [tr for tr in tracks
+                    if len(tr["puntos"]) >= min_puntos]
+    persistentes.sort(key=lambda tr: -len(tr["puntos"]))
+    limpios = []
+    for tr in persistentes:
+        cx_tr = sum(c["cx"] for _t, c in tr["puntos"]) \
+            / len(tr["puntos"])
+        cy_tr = sum(c["cy"] for _t, c in tr["puntos"]) \
+            / len(tr["puntos"])
+        duplicado = False
+        for o in limpios:
+            cx_o = sum(c["cx"] for _t, c in o["puntos"]) \
+                / len(o["puntos"])
+            cy_o = sum(c["cy"] for _t, c in o["puntos"]) \
+                / len(o["puntos"])
+            dist = ((cx_tr - cx_o) ** 2
+                    + (cy_tr - cy_o) ** 2) ** 0.5
+            if dist < 0.6 * max(tr["w"], o["w"]):
+                duplicado = True
+                break
+        if not duplicado:
+            limpios.append(tr)
+    return limpios
+
+
+def _ventana_desde_centro(cx, cy, cw, ch, w, h):
+    """
+    Esquina (x, y) FIJA de la ventana cw×ch centrada en la
+    persona (cx, cy), limitada para que la ventana nunca se
+    salga del video. Si la ventana no usa todo el alto, la cara
+    queda al 35 % desde arriba (margen sobre la cabeza), como
+    en la v2.2.
+    """
+    x = int(min(max(round(cx - cw / 2.0), 0), w - cw))
+    if ch < h:
+        y = int(min(max(round(cy - ch * 0.35), 0), h - ch))
+    else:
+        y = 0
+    return x, y
+
+
+def _encuadre_de_toma(muestras_toma, cw, ch, cw2, ch2, w, h):
+    """
+    Encuadre FIJO de UNA toma (v2.9): se decide UNA sola vez
+    con la posición MEDIANA de las caras de la toma y NO se
+    mueve durante la toma, aunque la persona mueva la cabeza.
+    Devuelve un dict {"modo": "uno", "x", "y", ...} o
+    {"modo": "dos", "arriba": (x, y), "abajo": (x, y), ...}
+    (pantalla dividida FIJA: arriba quien HABLA, por la
+    actividad de su boca dentro de la toma; si no es
+    concluyente, la cara más grande). Sin caras: ventana al
+    centro.
+    """
+    personas = _tracks_persistentes(muestras_toma)
+    if len(personas) >= 2:
+        dos = personas[:2]
+        acts = [_actividad_boca(tr) for tr in dos]
+        areas = [sum(c["w"] * c["h"] for _t, c in tr["puntos"])
+                 / len(tr["puntos"]) for tr in dos]
+        if acts[0] > 2.0 and acts[0] > 1.35 * max(acts[1], 0.01):
+            arriba, abajo, motivo = dos[0], dos[1], "es quien habla"
+        elif acts[1] > 2.0 and acts[1] > 1.35 * max(acts[0], 0.01):
+            arriba, abajo, motivo = dos[1], dos[0], "es quien habla"
+        elif areas[0] >= areas[1]:
+            arriba, abajo, motivo = (dos[0], dos[1],
+                                     "tiene la cara más grande "
+                                     "(la boca no fue concluyente)")
+        else:
+            arriba, abajo, motivo = (dos[1], dos[0],
+                                     "tiene la cara más grande "
+                                     "(la boca no fue concluyente)")
+
+        def _ventana_mitad(tr):
+            cx = _mediana([c["cx"] for _t, c in tr["puntos"]])
+            cy = _mediana([c["cy"] for _t, c in tr["puntos"]])
+            return _ventana_desde_centro(cx, cy, cw2, ch2, w, h)
+
+        return {"modo": "dos", "arriba": _ventana_mitad(arriba),
+                "abajo": _ventana_mitad(abajo), "motivo": motivo,
+                "acts": acts, "caras": 2}
+    if len(personas) == 1:
+        tr = personas[0]
+        cx = _mediana([c["cx"] for _t, c in tr["puntos"]])
+        cy = _mediana([c["cy"] for _t, c in tr["puntos"]])
+        x, y = _ventana_desde_centro(cx, cy, cw, ch, w, h)
+        return {"modo": "uno", "x": x, "y": y,
+                "motivo": "una persona", "caras": 1}
+    x, y = _ventana_desde_centro(w / 2.0, h / 2.0, cw, ch, w, h)
+    return {"modo": "uno", "x": x, "y": y,
+            "motivo": "sin caras: ventana central", "caras": 0}
+
+
 def analizar_encuadre(video, inicio, dur, log=None, cancel_event=None):
     """
-    ENCUADRE v2.8 — decide cómo se encuadra la ventana del reel:
+    ENCUADRE v2.9 (corrección de José, 2026-12-08) — FIJO POR
+    TOMAS, sin seguimiento (el seguimiento suave de la v2.8 se
+    eliminó porque a José no le gustó cómo se veía):
 
-    - {"modo": "uno", "segmentos", "cw", "ch", "fuente"}: UNA
-      persona con SEGUIMIENTO SUAVE (la ventana se desliza tras
-      ella, sin saltos), o el respaldo FIJO de
-      calcular_trayectoria() cuando no hay una cara fiable
-      (comportamiento de la v2.2, sin cambios).
-    - {"modo": "dos", "cw2", "ch2", "mitades": [segmentos del
-      de ARRIBA, segmentos del de ABAJO], "fuente"}: DOS
-      personas persistentes → pantalla dividida en dos mitades
-      de 1080x960; ARRIBA va quien HABLA (actividad de la boca;
-      si no es concluyente, la cara más grande). La decisión se
-      toma UNA vez por ventana: sin parpadeos entre modos.
+    - Dentro de la ventana del reel se detectan los CAMBIOS DE
+      CÁMARA (corte de escena entre muestras: diferencia fuerte
+      de imagen + de histograma; umbrales calibrados para no
+      dispararse con el vaivén normal de una cabeza ni con
+      zooms suaves).
+    - Cada toma se encuadra UNA SOLA VEZ y queda FIJA durante
+      toda la toma: 1 persona → ventana 9:16 centrada en su
+      posición mediana; 2 personas persistentes → pantalla
+      dividida FIJA (arriba quien habla); 0 caras → centro.
+      Cuando la cámara cambia, la persona NUEVA queda centrada
+      en su tramo: ese era el fallo que vio José (con un solo
+      encuadre para todo el reel, la persona de la segunda
+      cámara quedaba fuera del cuadro).
+    - Si el análisis no puede correr (sin OpenCV, sin muestras)
+      o la única toma no tiene caras fiables, manda el respaldo
+      FIJO de la v2.2 (calcular_trayectoria): un solo encuadre
+      para todo el reel.
 
-    Aplica igual a los cortes normales y a los tramos de live,
-    porque todo pasa por cortar_reel().
+    Devuelve {"modo": "tomas", "cw", "ch", "cw2", "ch2",
+    "tomas": [{"t0", "t1", "modo", "x", "y"} o {"t0", "t1",
+    "modo": "dos", "arriba", "abajo"}], "fuente"}. Aplica igual
+    a los cortes normales y a los tramos de live, porque todo
+    pasa por cortar_reel().
     """
     w, h = _dimensiones(video)
     cw = int(h * 9 / 16)
@@ -1219,8 +1298,11 @@ def analizar_encuadre(video, inicio, dur, log=None, cancel_event=None):
         cw = w
         ch = int(w * 16 / 9)
         if ch >= h:
-            return {"modo": "uno", "segmentos": [(0.0, dur, 0, 0)],
-                    "cw": w, "ch": h, "fuente": "ya-es-9:16"}
+            return {"modo": "tomas", "cw": w, "ch": h,
+                    "cw2": w, "ch2": h,
+                    "tomas": [{"t0": 0.0, "t1": dur, "modo": "uno",
+                               "x": 0, "y": 0}],
+                    "fuente": "ya-es-9:16"}
     cw2 = int(h * 9 / 8)
     ch2 = h
     if cw2 >= w:
@@ -1232,11 +1314,16 @@ def analizar_encuadre(video, inicio, dur, log=None, cancel_event=None):
     def _respaldo_fijo():
         tray, cw_f, ch_f, fuente = calcular_trayectoria(
             video, inicio, dur, log=log, cancel_event=cancel_event)
-        return {"modo": "uno", "segmentos": tray, "cw": cw_f,
-                "ch": ch_f, "fuente": fuente}
+        return {"modo": "tomas", "cw": cw_f, "ch": ch_f,
+                "cw2": cw2, "ch2": ch2,
+                "tomas": [{"t0": t0, "t1": t1, "modo": "uno",
+                           "x": x, "y": y}
+                          for (t0, t1, x, y) in tray],
+                "fuente": fuente}
 
     try:
         import cv2
+        import numpy as np
         cascadas = _cargar_cascadas_caras(cv2)
         if not cascadas:
             raise RuntimeError("sin cascadas de caras")
@@ -1246,7 +1333,8 @@ def analizar_encuadre(video, inicio, dur, log=None, cancel_event=None):
     if not cap.isOpened():
         return _respaldo_fijo()
     escala = 640.0 / w if w > 640 else 1.0
-    muestras = []          # (t, [cara,...]) en coords. del original
+    muestras = []          # {"t", "caras", "bhatt", "dif"}
+    prev_hist = prev_mini = None
     t = 0.0
     while t < dur:
         if cancel_event is not None and cancel_event.is_set():
@@ -1270,76 +1358,60 @@ def analizar_encuadre(video, inicio, dur, log=None, cancel_event=None):
                 "w": fw / escala, "h": fh / escala,
                 "boca": _recorte_boca(cv2, gris, (x, y, fw, fh)),
             })
-        muestras.append((t, caras))
-        t += PASO_MUESTREO_V28
-    cap.release()
-    total = len(muestras)
-    if total == 0:
-        return _respaldo_fijo()
-    tracks = _construir_tracks(muestras)
-    min_puntos = max(5, int(round(total * FRACCION_PERSISTENTE_V28)))
-    persistentes = [tr for tr in tracks
-                    if len(tr["puntos"]) >= min_puntos]
-    # Dos tracks pegados siempre el uno al otro son la MISMA
-    # persona detectada dos veces: se descarta el más débil.
-    persistentes.sort(key=lambda tr: -len(tr["puntos"]))
-    limpios = []
-    for tr in persistentes:
-        cx_tr = sum(c["cx"] for _t, c in tr["puntos"]) / len(tr["puntos"])
-        cy_tr = sum(c["cy"] for _t, c in tr["puntos"]) / len(tr["puntos"])
-        duplicado = False
-        for o in limpios:
-            cx_o = sum(c["cx"] for _t, c in o["puntos"]) / len(o["puntos"])
-            cy_o = sum(c["cy"] for _t, c in o["puntos"]) / len(o["puntos"])
-            dist = ((cx_tr - cx_o) ** 2 + (cy_tr - cy_o) ** 2) ** 0.5
-            if dist < 0.6 * max(tr["w"], o["w"]):
-                duplicado = True
-                break
-        if not duplicado:
-            limpios.append(tr)
-    persistentes = limpios
-
-    if len(persistentes) >= 2:
-        dos = persistentes[:2]
-        acts = [_actividad_boca(tr) for tr in dos]
-        areas = [sum(c["w"] * c["h"] for _t, c in tr["puntos"])
-                 / len(tr["puntos"]) for tr in dos]
-        if acts[0] > 2.0 and acts[0] > 1.35 * max(acts[1], 0.01):
-            arriba, abajo, motivo = dos[0], dos[1], "es quien habla"
-        elif acts[1] > 2.0 and acts[1] > 1.35 * max(acts[0], 0.01):
-            arriba, abajo, motivo = dos[1], dos[0], "es quien habla"
-        elif areas[0] >= areas[1]:
-            arriba, abajo, motivo = (dos[0], dos[1],
-                                     "tiene la cara más grande "
-                                     "(la boca no fue concluyente)")
+        mini = cv2.resize(gris, (160, 90))
+        hist = _histograma_mini(cv2, mini)
+        if prev_hist is not None:
+            bhatt = float(cv2.compareHist(
+                prev_hist, hist, cv2.HISTCMP_BHATTACHARYYA))
+            dif = float(np.mean(cv2.absdiff(prev_mini, mini)))
         else:
-            arriba, abajo, motivo = (dos[1], dos[0],
-                                     "tiene la cara más grande "
-                                     "(la boca no fue concluyente)")
+            bhatt, dif = 0.0, 0.0
+        muestras.append({"t": t, "caras": caras,
+                         "bhatt": bhatt, "dif": dif})
+        prev_hist, prev_mini = hist, mini
+        t += PASO_MUESTREO_V29
+    cap.release()
+    if not muestras:
+        return _respaldo_fijo()
+    cortes = [m["t"] for m in muestras
+              if m["bhatt"] >= UMBRAL_CORTE_BHATT_V29
+              and m["dif"] >= UMBRAL_CORTE_DIF_V29]
+    limites = _limites_de_tomas(cortes, dur)
+    tomas = []
+    for i in range(len(limites) - 1):
+        t0, t1 = limites[i], limites[i + 1]
+        mt = [(m["t"], m["caras"]) for m in muestras
+              if t0 - 1e-9 <= m["t"] < t1 - 1e-9]
+        if not mt:
+            mt = [(m["t"], m["caras"]) for m in muestras
+                  if abs(m["t"] - t0) < PASO_MUESTREO_V29]
+        enc_t = _encuadre_de_toma(mt, cw, ch, cw2, ch2, w, h)
+        enc_t["t0"], enc_t["t1"] = t0, t1
+        tomas.append(enc_t)
         if log:
-            log(f"  Dos personas (v2.8): pantalla dividida en dos "
-                f"mitades de {ANCHO}x{ALTO // 2}; arriba va quien "
-                f"{motivo} (actividad de boca {acts[0]:.1f} frente "
-                f"a {acts[1]:.1f}). Cada mitad sigue a su persona "
-                "con movimiento suave.")
-        return {"modo": "dos", "cw2": cw2, "ch2": ch2,
-                "mitades": [
-                    _trayectoria_track(arriba, dur, cw2, ch2, w, h),
-                    _trayectoria_track(abajo, dur, cw2, ch2, w, h)],
-                "fuente": "dos-personas"}
-    if len(persistentes) == 1:
-        segs = _trayectoria_track(persistentes[0], dur, cw, ch, w, h)
-        if log:
-            log(f"  Seguimiento SUAVE (v2.8): la ventana {cw}x{ch} "
-                f"sigue a la persona deslizándose (muestras cada "
-                f"{PASO_MUESTREO_V28:.1f}s, velocidad limitada, "
-                f"sin saltos) en {len(segs)} tramo(s) de encuadre.")
-        return {"modo": "uno", "segmentos": segs, "cw": cw,
-                "ch": ch, "fuente": "cara-suave"}
-    if log:
-        log("  Sin una cara fiable en la ventana: se usa el "
-            "encuadre fijo de siempre.")
-    return _respaldo_fijo()
+            if enc_t["modo"] == "dos":
+                log(f"  Toma {i + 1} ({t0:.1f}-{t1:.1f}s): DOS "
+                    f"personas, pantalla dividida FIJA; arriba "
+                    f"quien {enc_t['motivo']} (actividad de boca "
+                    f"{enc_t['acts'][0]:.1f} frente a "
+                    f"{enc_t['acts'][1]:.1f}).")
+            else:
+                log(f"  Toma {i + 1} ({t0:.1f}-{t1:.1f}s): "
+                    f"encuadre FIJO en x={enc_t['x']}, "
+                    f"y={enc_t['y']} ({enc_t['motivo']}); la "
+                    "ventana NO se mueve dentro de la toma.")
+    if len(tomas) == 1 and tomas[0]["modo"] == "uno" \
+            and tomas[0].get("caras", 0) == 0:
+        # Sin cortes y sin caras fiables: manda el respaldo de
+        # la v2.2 (que también prueba cuerpo y movimiento).
+        return _respaldo_fijo()
+    if log and len(tomas) > 1:
+        log(f"  Encuadre por tomas (v2.9): {len(tomas)} tomas, "
+            f"{len(tomas) - 1} cambio(s) de cámara; cada toma "
+            "con su propio encuadre fijo.")
+    return {"modo": "tomas", "cw": cw, "ch": ch,
+            "cw2": cw2, "ch2": ch2, "tomas": tomas,
+            "fuente": "por-tomas"}
 
 
 # ------------------------------------------------------------------ marca
@@ -1389,131 +1461,143 @@ def _preparar_marca(medio, ruta_tmp_dir, log=None):
     return ruta
 
 
-# --------------------------------------- v2.8: logo que se mueve + web
-MARGEN_MARCA_V28 = 40        # px de margen en las posiciones de borde
-PERIODO_MARCA_V28 = 15       # 5 posiciones × 3 segundos
+# --------------------------------------- v2.9: logo fijo + dominio móvil
+MARGEN_DOMINIO_V29 = 40      # px de margen del dominio en los bordes
+BANDA_SUB_V29 = 470          # las posiciones de ABAJO del dominio
+                             # quedan este tanto más arriba de lo
+                             # que tocaría: la banda de subtítulos
+                             # ocupa desde ~y=1480 en el reel de
+                             # 1920 y el dominio va POR ENCIMA de
+                             # ella, sin taparla
+Y_MARCA_V29 = "H*58/100-h/2"  # el logo (o el @) va FIJO con su
+                              # centro vertical al 58 % del alto:
+                              # un poco MÁS ABAJO del centro
 
 
-def _dibujar_conjunto_marca(ruta_logo, web, ruta_tmp_dir):
+def _dibujar_dominio(web, ruta_tmp_dir):
     """
-    Dibuja los DOS conjuntos logo+web (PIL): el «central» con el
-    logo al 38 % del ancho del reel (como siempre) y el
-    «lateral» al 70 % de ese tamaño (las posiciones de borde se
-    ven mejor un poco más pequeñas). En cada conjunto la WEB va
-    en texto blanco con contorno oscuro, DEBAJO del logo y
-    pegada a él — nunca encima —, y la opacidad de marca de
-    agua (~0.75) va horneada en el canal alfa. Devuelve
-    (ruta_central, ruta_lateral).
+    PNG transparente SOLO con el texto del dominio (v2.9):
+    blanco con contorno oscuro, pequeño y legible. Es la pieza
+    que se MUEVE por los bordes del reel cada 3 s (el logo ya
+    NO se mueve: queda fijo).
     """
     from PIL import Image, ImageDraw, ImageFont
-    logo = Image.open(ruta_logo).convert("RGBA")
-
-    def _fuente(tam):
-        for ruta in _fuentes_titulo():
-            if os.path.isfile(ruta):
-                try:
-                    return ImageFont.truetype(ruta, tam)
-                except Exception:
-                    continue
-        return ImageFont.load_default()
-
-    def _hacer(ancho_logo, tam_fuente, nombre):
-        escala = ancho_logo / float(logo.width)
-        alto_logo = max(1, int(round(logo.height * escala)))
-        lg = logo.resize((ancho_logo, alto_logo), Image.LANCZOS)
-        if web:
-            fuente = _fuente(tam_fuente)
-            medidor = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
-            caja = medidor.textbbox((0, 0), web, font=fuente,
-                                    stroke_width=3)
-            tw, th = caja[2] - caja[0], caja[3] - caja[1]
-            gap = 8
-            ancho = max(ancho_logo, tw)
-            alto = alto_logo + gap + th
-        else:
-            ancho, alto, tw, th, gap, caja = (ancho_logo, alto_logo,
-                                              0, 0, 0, (0, 0, 0, 0))
-        img = Image.new("RGBA", (ancho, alto), (0, 0, 0, 0))
-        img.alpha_composite(lg, ((ancho - ancho_logo) // 2, 0))
-        if web:
-            d = ImageDraw.Draw(img)
-            d.text(((ancho - tw) / 2.0 - caja[0],
-                    alto_logo + gap - caja[1]), web, font=fuente,
-                   fill=(255, 255, 255, 255), stroke_width=3,
-                   stroke_fill=(0, 0, 0, 255))
-        alfa = img.getchannel("A").point(lambda a: int(a * 0.75))
-        img.putalpha(alfa)
-        ruta = os.path.join(ruta_tmp_dir, nombre)
-        img.save(ruta)
-        return ruta
-
-    ancho_central = int(ANCHO * 0.38)
-    central = _hacer(ancho_central, 46, "marca-conjunto-central.png")
-    lateral = _hacer(int(ancho_central * 0.7), 34,
-                     "marca-conjunto-lateral.png")
-    return central, lateral
+    fuente = None
+    for ruta in _fuentes_titulo():
+        if os.path.isfile(ruta):
+            try:
+                fuente = ImageFont.truetype(ruta, 40)
+                break
+            except Exception:
+                continue
+    if fuente is None:
+        fuente = ImageFont.load_default()
+    medidor = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+    caja = medidor.textbbox((0, 0), web, font=fuente,
+                            stroke_width=3)
+    tw, th = caja[2] - caja[0], caja[3] - caja[1]
+    img = Image.new("RGBA", (tw + 8, th + 8), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.text((4 - caja[0], 4 - caja[1]), web, font=fuente,
+           fill=(255, 255, 255, 255), stroke_width=3,
+           stroke_fill=(0, 0, 0, 255))
+    ruta = os.path.join(ruta_tmp_dir, "marca-dominio.png")
+    img.save(ruta)
+    return ruta
 
 
-def _preparar_conjunto_marca(medio, ruta_tmp_dir, log=None):
+def _preparar_dominio(medio, ruta_tmp_dir, log=None):
     """
-    CONJUNTO LOGO + WEB (v2.8 — pedido de José): para los medios
-    CON logo, prepara los conjuntos que se mueven (ver
-    _dibujar_conjunto_marca y _filtro_marca_movil). Devuelve
-    (ruta_central, ruta_lateral) o None si el medio no tiene
-    logo o algo falla: el llamador cae entonces a la marca fija
-    de siempre (el @ en texto, centrado y quieto).
+    DOMINIO MÓVIL (v2.9 — corrección de José): devuelve la ruta
+    del PNG con el dominio del medio, o None. SOLO los medios
+    CON logo y con web tienen dominio móvil; los medios sin
+    logo (su marca es el @ en texto) NO muestran dominio, como
+    pidió José.
     """
     if not medio or medio == "Sin marca":
         return None
     import marcas as marcas_mod
-    logo = marcas_mod.buscar_logo(medio)
-    if not logo:
+    if not marcas_mod.buscar_logo(medio):
         return None
     web = marcas_mod.web_medio(medio)
+    if not web:
+        return None
     try:
-        rutas = _dibujar_conjunto_marca(logo, web, ruta_tmp_dir)
+        ruta = _dibujar_dominio(web, ruta_tmp_dir)
     except Exception as e:
         if log:
-            log(f"  Marca: no se pudo preparar el conjunto "
-                f"logo+web ({e}); se usa la marca fija de siempre.")
+            log(f"  Marca: no se pudo dibujar el dominio "
+                f"«{web}» ({e}); el reel sale sin dominio.")
         return None
     if log:
-        if web:
-            log(f"  Marca: logo de {medio} con su web «{web}» "
-                "debajo; el conjunto cambia de posición cada 3 s "
-                "(centro y zonas media/baja, nunca arriba).")
-        else:
-            log(f"  Marca: logo de {medio} (sin web conocida); "
-                "el logo cambia de posición cada 3 s (nunca "
-                "arriba).")
-    return rutas
+        log(f"  Marca: logo FIJO un poco bajo el centro; el "
+            f"dominio «{web}» va SOLO y cambia de lugar cada "
+            "3 s por los bordes (nunca sobre el logo ni sobre "
+            "los subtítulos).")
+    return ruta
 
 
-def _filtro_marca_movil(etiqueta_base, idx_central, idx_lateral,
-                        etiqueta_out):
+def _filtro_dominio_movil(etiqueta_base, idx, etiqueta_out):
     """
-    Cadena de overlays del conjunto logo+web (v2.8): cada 3 s el
-    conjunto salta (limpio, sin animación) a la siguiente
-    posición del ciclo de 15 s: CENTRO (conjunto grande) →
-    ABAJO-DERECHA → ABAJO-IZQUIERDA → MEDIO-DERECHA →
-    MEDIO-IZQUIERDA (conjunto al 70 %) → vuelve al centro.
-    Ninguna posición toca el tercio de ARRIBA de la pantalla.
+    Cadena de overlays del DOMINIO solo (v2.9): cada 3 s salta
+    (limpio, sin animación) a la siguiente posición de los
+    BORDES, en un ciclo de 18 s: arriba-izquierda →
+    arriba-derecha → medio-izquierda → medio-derecha →
+    abajo-izquierda → abajo-derecha → vuelve a empezar.
+    Ninguna posición cae en la zona central (donde está el
+    logo fijo: x 335-745, y ~909-1319 con el logo más alto) y
+    las de abajo quedan por encima de la banda de subtítulos.
+    Las posiciones «medio» van al 34 % del alto, por encima
+    del logo, para no rozarlo ni con los dominios más largos.
     """
-    m = MARGEN_MARCA_V28
-    return [
-        "[%d:v]format=rgba[mc]" % idx_central,
-        "[%d:v]format=rgba,split=4[ml1][ml2][ml3][ml4]" % idx_lateral,
-        "[%s][mc]overlay=(W-w)/2:(H-h)/2:"
-        "enable='lt(mod(t,15),3)'[mp1]" % etiqueta_base,
-        "[mp1][ml1]overlay=W-w-%d:H-h-%d:"
-        "enable='between(mod(t,15),3,6)'[mp2]" % (m, m),
-        "[mp2][ml2]overlay=%d:H-h-%d:"
-        "enable='between(mod(t,15),6,9)'[mp3]" % (m, m),
-        "[mp3][ml3]overlay=W-w-%d:(H-h)/2:"
-        "enable='between(mod(t,15),9,12)'[mp4]" % m,
-        "[mp4][ml4]overlay=%d:(H-h)/2:"
-        "enable='between(mod(t,15),12,15)'[%s]" % (m, etiqueta_out),
+    m = MARGEN_DOMINIO_V29
+    y_medio = "H*34/100-h/2"
+    y_abajo = "H-h-%d" % (m + BANDA_SUB_V29)
+    posiciones = [
+        ("%d" % m, "%d" % m, "lt(mod(t,18),3)"),
+        ("W-w-%d" % m, "%d" % m, "between(mod(t,18),3,6)"),
+        ("%d" % m, y_medio, "between(mod(t,18),6,9)"),
+        ("W-w-%d" % m, y_medio, "between(mod(t,18),9,12)"),
+        ("%d" % m, y_abajo, "between(mod(t,18),12,15)"),
+        ("W-w-%d" % m, y_abajo, "between(mod(t,18),15,18)"),
     ]
+    partes = ["[%d:v]format=rgba,split=6"
+              "[dm1][dm2][dm3][dm4][dm5][dm6]" % idx]
+    actual = etiqueta_base
+    for i, (x, y, cond) in enumerate(posiciones):
+        salida = (etiqueta_out if i == len(posiciones) - 1
+                  else "vdm%d" % (i + 1))
+        partes.append("[%s][dm%d]overlay=%s:%s:enable='%s'[%s]"
+                      % (actual, i + 1, x, y, cond, salida))
+        actual = salida
+    return partes
+
+
+def _partes_marca(etiqueta_base, idx_marca, idx_dominio,
+                  etiqueta_out):
+    """
+    MARCA v2.9 completa sobre el video ya compuesto: primero
+    el logo (o el @ en texto) FIJO — centrado en horizontal y
+    un poco MÁS ABAJO del centro (centro vertical al 58 % del
+    alto), al 38 % del ancho y opacidad 0.75 — SIN moverse en
+    todo el reel; después, si el medio tiene dominio
+    (idx_dominio no es None), el dominio SOLO moviéndose por
+    los bordes cada 3 s. Devuelve las partes del filtro que
+    dejan el resultado en [etiqueta_out].
+    """
+    partes = [
+        "[%d:v]scale=%d:-1,format=rgba,"
+        "colorchannelmixer=aa=0.75[marca]"
+        % (idx_marca, int(ANCHO * 0.38)),
+        "[%s][marca]overlay=(W-w)/2:%s[vmf]"
+        % (etiqueta_base, Y_MARCA_V29),
+    ]
+    if idx_dominio is None:
+        partes.append("[vmf]null[%s]" % etiqueta_out)
+    else:
+        partes += _filtro_dominio_movil("vmf", idx_dominio,
+                                        etiqueta_out)
+    return partes
 
 
 # ------------------------------------------------------------------- corte
@@ -1522,19 +1606,24 @@ def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
                 medio_subtitulos=None):
     """
     Corta un reel vertical 1080x1920 A PANTALLA COMPLETA con el
-    encuadre de analizar_encuadre() (v2.8: seguimiento SUAVE de la
-    persona, pantalla dividida si hay dos, o el encuadre fijo de
-    respaldo; sin fondo difuminado y sin cortar cabezas: la
-    ventana conserva la altura completa) y subtítulos quemados.
-    Si `medio` trae marca, la pone encima: el conjunto logo+web
-    que se mueve cada 3 s si el medio tiene logo, o su @ en texto
-    fijo en el centro si no tiene; en el flujo multimarca se
-    llama con medio=None para el
-    máster limpio y la marca se aplica después con aplicar_marca().
-    `medio_subtitulos` (v2.7) tiñe SOLO los subtítulos con el
-    color de acento de ese medio, sin poner su logo: así cada
-    marca tiene sus subtítulos de su color aunque el máster se
-    corte sin marca. Verifica el resultado con ffprobe.
+    encuadre por tomas de analizar_encuadre() (v2.9: encuadre
+    FIJO dentro de cada toma y REENCUADRE al cambiar la cámara;
+    pantalla dividida fija si en una toma hay dos personas; el
+    render sale por segmentos de toma concatenados y el cambio
+    de encuadre coincide con el corte real del video, así que
+    no se nota costura; sin fondo difuminado y sin cortar
+    cabezas: la ventana conserva la altura completa) y
+    subtítulos quemados. Si `medio` trae marca, la pone encima:
+    el logo FIJO un poco bajo el centro — con su dominio
+    moviéndose SOLO por los bordes si el medio tiene logo y
+    web — o su @ en texto fijo en esa misma posición si no
+    tiene logo; en el flujo multimarca se llama con medio=None
+    para el máster limpio y la marca se aplica después con
+    aplicar_marca(). `medio_subtitulos` (v2.7) tiñe SOLO los
+    subtítulos con el color de acento de ese medio, sin poner
+    su logo: así cada marca tiene sus subtítulos de su color
+    aunque el máster se corte sin marca. Verifica el resultado
+    con ffprobe.
     """
     inicio = ventana["start"]
     dur = ventana["end"] - ventana["start"]
@@ -1544,91 +1633,74 @@ def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
     enc = analizar_encuadre(video, inicio, dur, log=log,
                             cancel_event=cancel_event)
     con_audio = _tiene_audio(video)
+    cw, ch = enc["cw"], enc["ch"]
+    cw2, ch2 = enc["cw2"], enc["ch2"]
     partes = []
-    if enc["modo"] == "dos":
-        # DOS PERSONAS (v2.8): cada mitad (1080x960) recorta y
-        # sigue a SU persona; se apilan con vstack. El audio va
-        # entero, sin segmentar (las mitades cubren [0, dur]).
-        cw2, ch2 = enc["cw2"], enc["ch2"]
-        alto_mitad = ALTO // 2
-        for j, segs_mitad in enumerate(enc["mitades"]):
-            segs_mitad = [(t0, t1, x, y) for (t0, t1, x, y)
-                          in segs_mitad if t1 - t0 >= 0.05]
-            if not segs_mitad:
-                segs_mitad = [(0.0, dur, 0, 0)]
-            for i, (t0, t1, x, y) in enumerate(segs_mitad):
+    piezas = []
+    for i, toma in enumerate(enc["tomas"]):
+        t0, t1 = toma["t0"], toma["t1"]
+        if t1 - t0 < 0.05:
+            continue
+        if toma["modo"] == "dos":
+            # DOS PERSONAS en esta toma: dos mitades de 1080x960,
+            # cada una con su encuadre FIJO de la toma, apiladas
+            # con vstack (arriba quien habla).
+            for j, clave in enumerate(("arriba", "abajo")):
+                x, y = toma[clave]
                 partes.append(
                     "[0:v]trim=start=%.3f:end=%.3f,"
                     "setpts=PTS-STARTPTS,crop=%d:%d:%d:%d,"
-                    "scale=%d:%d:flags=lanczos[v%d_%d]"
-                    % (t0, t1, cw2, ch2, x, y, ANCHO, alto_mitad,
-                       j, i))
-            etiquetas = "".join("[v%d_%d]" % (j, i)
-                                for i in range(len(segs_mitad)))
-            partes.append("%sconcat=n=%d:v=1:a=0[vmitad%d]"
-                          % (etiquetas, len(segs_mitad), j))
-        partes.append("[vmitad0][vmitad1]vstack=inputs=2[vcat]")
-        if con_audio:
-            partes.append(
-                "[0:a]atrim=start=0:end=%.3f,asetpts=PTS-STARTPTS"
-                "[acat]" % dur)
-    else:
-        tray = [(t0, t1, x, y) for (t0, t1, x, y)
-                in enc["segmentos"] if t1 - t0 >= 0.05]
-        if not tray:
-            tray = [(0.0, dur, 0, 0)]
-        cw, ch = enc["cw"], enc["ch"]
-        for i, (t0, t1, x, y) in enumerate(tray):
-            partes.append(
-                "[0:v]trim=start=%.3f:end=%.3f,setpts=PTS-STARTPTS,"
-                "crop=%d:%d:%d:%d,scale=%d:%d:flags=lanczos[v%d]"
-                % (t0, t1, cw, ch, x, y, ANCHO, ALTO, i))
-            if con_audio:
-                partes.append(
-                    "[0:a]atrim=start=%.3f:end=%.3f,"
-                    "asetpts=PTS-STARTPTS[a%d]" % (t0, t1, i))
-        n = len(tray)
-        if con_audio:
-            # concat con audio exige las etiquetas INTERCALADAS:
-            # v0 a0 v1 a1…
-            etiquetas = "".join("[v%d][a%d]" % (i, i) for i in range(n))
-            partes.append("%sconcat=n=%d:v=1:a=1[vcat][acat]"
-                          % (etiquetas, n))
+                    "scale=%d:%d:flags=lanczos[vh%d_%d]"
+                    % (t0, t1, cw2, ch2, x, y, ANCHO, ALTO // 2,
+                       i, j))
+            partes.append("[vh%d_0][vh%d_1]vstack=inputs=2[vp%d]"
+                          % (i, i, i))
         else:
-            etiquetas_v = "".join("[v%d]" % i for i in range(n))
-            partes.append("%sconcat=n=%d:v=1:a=0[vcat]"
-                          % (etiquetas_v, n))
+            partes.append(
+                "[0:v]trim=start=%.3f:end=%.3f,"
+                "setpts=PTS-STARTPTS,crop=%d:%d:%d:%d,"
+                "scale=%d:%d:flags=lanczos[vp%d]"
+                % (t0, t1, cw, ch, toma["x"], toma["y"],
+                   ANCHO, ALTO, i))
+        piezas.append("[vp%d]" % i)
+    if not piezas:
+        partes.append(
+            "[0:v]trim=start=0:end=%.3f,setpts=PTS-STARTPTS,"
+            "crop=%d:%d:0:0,scale=%d:%d:flags=lanczos[vp0]"
+            % (dur, cw, ch, ANCHO, ALTO))
+        piezas = ["[vp0]"]
+    partes.append("%sconcat=n=%d:v=1:a=0[vcat]"
+                  % ("".join(piezas), len(piezas)))
+    if con_audio:
+        # El audio va entero, sin segmentar (las piezas de video
+        # cubren [0, dur] completas y en orden).
+        partes.append(
+            "[0:a]atrim=start=0:end=%.3f,asetpts=PTS-STARTPTS"
+            "[acat]" % dur)
     partes.append(
         "[vcat]subtitles='%s',format=yuv420p,"
         "setparams=range=limited:colorspace=bt709:color_primaries=bt709:"
         "color_trc=bt709[vpre]" % _ruta_para_filtro(ruta_ass))
     # Marca del medio ENCIMA del video ya compuesto (sin tocar el
-    # encuadre). v2.8: si el medio tiene LOGO, va el conjunto
-    # logo+web QUE SE MUEVE cada 3 s (nunca arriba); si no tiene
-    # logo, su @ en texto queda fijo en el centro, como en v2.4.
+    # encuadre). v2.9: logo/@ FIJO un poco bajo el centro; el
+    # DOMINIO (solo medios con logo y web) se mueve solo por los
+    # bordes cada 3 s.
     dir_marca = os.path.dirname(os.path.abspath(ruta_ass))
-    conjunto = _preparar_conjunto_marca(medio, dir_marca, log=log)
-    ruta_marca = None
-    if conjunto:
-        partes += _filtro_marca_movil("vpre", 1, 2, "v")
+    ruta_marca = _preparar_marca(medio, dir_marca, log=log)
+    ruta_dominio = _preparar_dominio(medio, dir_marca, log=log)
+    if ruta_marca:
+        idx_dominio = 2 if ruta_dominio else None
+        partes += _partes_marca("vpre", 1, idx_dominio, "v")
     else:
-        ruta_marca = _preparar_marca(medio, dir_marca, log=log)
-        if ruta_marca:
-            ancho_logo = int(ANCHO * 0.38)
-            partes.append(
-                "[1:v]scale=%d:-1,format=rgba,"
-                "colorchannelmixer=aa=0.75[marca]" % ancho_logo)
-            partes.append("[vpre][marca]overlay=(W-w)/2:(H-h)/2[v]")
-        else:
-            partes.append("[vpre]null[v]")
+        partes.append("[vpre]null[v]")
     filtro = ";".join(partes)
 
     def _cmd(codec):
         cmd = ["ffmpeg", "-y", "-ss", "%.2f" % inicio, "-i", video]
-        if conjunto:
-            cmd += ["-i", conjunto[0], "-i", conjunto[1]]
-        elif ruta_marca:
+        if ruta_marca:
             cmd += ["-i", ruta_marca]
+        if ruta_dominio:
+            cmd += ["-i", ruta_dominio]
         cmd += ["-filter_complex", filtro, "-map", "[v]"] + codec
         if con_audio:
             cmd += ["-map", "[acat]", "-c:a", "aac", "-b:a", "128k"]
@@ -1670,14 +1742,17 @@ def aplicar_marca(video_master, ruta_salida, medio, usar_nvenc=False,
     reel MÁSTER limpio (ya cortado, con subtítulos y encuadre),
     poniendo encima su marca. Es un re-encode rápido: no se
     repite descarga, transcripción ni detección de momentos.
-    v2.4: la marca iba fija en el CENTRO, ~38 % del ancho y
-    opacidad ~0.75. v2.8 (pedido de José): si el medio tiene
-    LOGO, va el conjunto logo+web (su página en texto pequeño
-    DEBAJO del logo) QUE SE MUEVE cada 3 s entre el centro y las
-    zonas media/baja — nunca arriba —; si el medio NO tiene
-    logo, su @ en texto sigue fijo en el centro, como siempre.
-    Si el medio es «Sin marca», la versión es una copia directa del
-    máster (sin re-encode). Verifica el resultado con ffprobe.
+    v2.9 (corrección de José): el LOGO va FIJO, centrado en
+    horizontal y un poco MÁS ABAJO del centro (centro vertical
+    al 58 % del alto), ~38 % del ancho y opacidad ~0.75, SIN
+    moverse en todo el reel; lo que se mueve es el DOMINIO del
+    medio (texto pequeño), SOLO, cada 3 s por los bordes —
+    nunca sobre el logo ni sobre los subtítulos — y solo en
+    los medios CON logo y web. Si el medio NO tiene logo, su
+    @ en texto queda fijo en la misma posición que el logo,
+    sin dominio. Si el medio es «Sin marca», la versión es una
+    copia directa del máster (sin re-encode). Verifica el
+    resultado con ffprobe.
     """
     import shutil
     import tempfile
@@ -1686,46 +1761,30 @@ def aplicar_marca(video_master, ruta_salida, medio, usar_nvenc=False,
         return _verificar_reel(ruta_salida)
     carpeta_tmp = tempfile.mkdtemp(prefix="reels-acn-marca-")
     try:
-        conjunto = _preparar_conjunto_marca(medio, carpeta_tmp,
-                                            log=log)
-        if conjunto:
-            partes = _filtro_marca_movil("0:v", 1, 2, "mpv")
-            partes.append(
-                "[mpv]format=yuv420p,"
-                "setparams=range=limited:colorspace=bt709:"
-                "color_primaries=bt709:color_trc=bt709[v]")
-            filtro = ";".join(partes)
-
-            def _cmd_movil(codec):
-                return (["ffmpeg", "-y", "-i", video_master,
-                         "-i", conjunto[0], "-i", conjunto[1],
-                         "-filter_complex", filtro,
-                         "-map", "[v]", "-map", "0:a?"] + codec +
-                        ["-c:a", "copy", "-color_range", "tv",
-                         "-movflags", "+faststart", ruta_salida])
-
-            ejecutar_encode(_cmd_movil, usar_nvenc,
-                            cancel_event=cancel_event, log=log,
-                            que="la puesta de la marca")
-            return _verificar_reel(ruta_salida)
         ruta_marca = _preparar_marca(medio, carpeta_tmp, log=log)
         if not ruta_marca:
             shutil.copy2(video_master, ruta_salida)
             return _verificar_reel(ruta_salida)
-        ancho_logo = int(ANCHO * 0.38)
-        filtro = (
-            "[1:v]scale=%d:-1,format=rgba,"
-            "colorchannelmixer=aa=0.75[marca];"
-            "[0:v][marca]overlay=(W-w)/2:(H-h)/2,format=yuv420p,"
+        ruta_dominio = _preparar_dominio(medio, carpeta_tmp,
+                                          log=log)
+        idx_dominio = 2 if ruta_dominio else None
+        partes = _partes_marca("0:v", 1, idx_dominio, "mpv")
+        partes.append(
+            "[mpv]format=yuv420p,"
             "setparams=range=limited:colorspace=bt709:"
-            "color_primaries=bt709:color_trc=bt709[v]" % ancho_logo)
+            "color_primaries=bt709:color_trc=bt709[v]")
+        filtro = ";".join(partes)
 
         def _cmd(codec):
-            return (["ffmpeg", "-y", "-i", video_master,
-                     "-i", ruta_marca, "-filter_complex", filtro,
-                     "-map", "[v]", "-map", "0:a?"] + codec +
-                    ["-c:a", "copy", "-color_range", "tv",
-                     "-movflags", "+faststart", ruta_salida])
+            cmd = ["ffmpeg", "-y", "-i", video_master,
+                   "-i", ruta_marca]
+            if ruta_dominio:
+                cmd += ["-i", ruta_dominio]
+            cmd += ["-filter_complex", filtro,
+                    "-map", "[v]", "-map", "0:a?"] + codec + \
+                   ["-c:a", "copy", "-color_range", "tv",
+                    "-movflags", "+faststart", ruta_salida]
+            return cmd
 
         ejecutar_encode(_cmd, usar_nvenc, cancel_event=cancel_event,
                         log=log, que="la puesta de la marca")

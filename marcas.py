@@ -13,10 +13,12 @@ Cada proyecto elige un medio y sus reels salen con la marca puesta:
 - Cada medio tiene además su COLOR de acento (v2.7): los
   subtítulos de sus reels llevan ese color, para que se vean
   diferentes entre marcas.
-- Cada medio tiene su WEB (v2.8): en los medios CON logo, la
-  dirección de su página va en texto pequeño DEBAJO del logo,
-  y el conjunto logo+web cambia de posición cada 3 segundos
-  (ver clips.py). Sin web conocida, no se muestra texto.
+- Cada medio tiene su WEB (v2.9): en los medios CON logo, la
+  dirección de su página va en texto pequeño que se mueve
+  SOLO por los bordes del reel cada 3 segundos; el LOGO va
+  FIJO, un poco más abajo del centro, sin moverse (ver
+  clips.py). Sin web conocida, no se muestra texto. Los
+  medios sin logo (su marca es el @) no muestran dominio.
 - En los textos, el hashtag propio del medio va como QUINTO hashtag
   (regla de José: 5 hashtags, el quinto es el del propio medio) y el
   nombre del medio aparece en la descripción.
@@ -105,10 +107,10 @@ def color_medio(medio):
 
 def web_medio(medio):
     """
-    Dirección web del medio (ej.: «mediosacn.com») (v2.8): en
-    los medios CON logo va en texto pequeño DEBAJO del logo,
-    pegada a él. None si el medio no tiene web conocida (no se
-    muestra ningún texto).
+    Dirección web del medio (ej.: «mediosacn.com») (v2.9): en
+    los medios CON logo va en texto pequeño que se mueve SOLO
+    por los bordes del reel cada 3 s (el logo va fijo). None
+    si el medio no tiene web conocida (no se muestra texto).
     """
     datos = MEDIOS.get(medio or "")
     return datos[4] if datos else None

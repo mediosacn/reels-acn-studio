@@ -368,6 +368,29 @@ Al pulsarlo se abre completa en una ventana encima de la
 página, y se cierra con su botón «Cerrar» o pulsando
 fuera de la ventana.
 
+v2.8 — Tres cambios de encuadre y marca: (1) la ventana
+sigue a la persona con un movimiento SUAVE (se desliza,
+sin saltos) para que no se salga del cuadro; (2) si hay
+DOS personas, la pantalla se divide en dos: arriba quien
+habla y abajo la otra persona; (3) en los medios con
+logo, debajo del logo va la dirección de su página web
+en texto pequeño, y el conjunto logo+web cambia de
+posición cada 3 segundos (centro y zonas media/baja,
+nunca arriba). Los medios sin logo quedan como siempre.
+
+v2.9 — Correcciones sobre la v2.8: (1) la ventana YA NO
+sigue a la persona: el encuadre queda FIJO dentro de
+cada toma, y cuando el video CAMBIA DE CÁMARA la nueva
+persona se encuadra centrada en su tramo (antes quedaba
+fuera del cuadro); si en una toma hay dos personas, esa
+toma va en pantalla dividida fija, arriba quien habla;
+(2) el LOGO vuelve a quedar FIJO, un poco más abajo del
+centro, sin moverse; lo que se mueve cada 3 segundos
+por los bordes es solo el DOMINIO del medio (ej.:
+mediosacn.com), nunca sobre el logo ni sobre los
+subtítulos. Los medios sin logo quedan como siempre:
+su @ fijo en la misma posición, sin dominio.
+
 ============================================================
   Korteo v2.7 — Hecho para Medios ACN
 ============================================================
