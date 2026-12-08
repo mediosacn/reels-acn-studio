@@ -13,6 +13,10 @@ Cada proyecto elige un medio y sus reels salen con la marca puesta:
 - Cada medio tiene además su COLOR de acento (v2.7): los
   subtítulos de sus reels llevan ese color, para que se vean
   diferentes entre marcas.
+- Cada medio tiene su WEB (v2.8): en los medios CON logo, la
+  dirección de su página va en texto pequeño DEBAJO del logo,
+  y el conjunto logo+web cambia de posición cada 3 segundos
+  (ver clips.py). Sin web conocida, no se muestra texto.
 - En los textos, el hashtag propio del medio va como QUINTO hashtag
   (regla de José: 5 hashtags, el quinto es el del propio medio) y el
   nombre del medio aparece en la descripción.
@@ -23,39 +27,49 @@ import os
 import sys
 
 # nombre visible -> (archivo de logo en marcas/, hashtag propio,
-#                     usuario @ de red social, color de acento #RRGGBB)
+#                     usuario @ de red social, color de acento #RRGGBB,
+#                     web del medio)
 MEDIOS = {
     "@MediosACN": ("mediosacn.png", "#MediosACN",
-                   "@mediosacn", "#E63946"),
+                   "@mediosacn", "#E63946", "mediosacn.com"),
     "Diario Libertad": ("diariolibertad.png", "#DiarioLibertad",
-                        "@diariolibertad", "#2F6FED"),
+                        "@diariolibertad", "#2F6FED",
+                        "diariolibertad.net"),
     "Noticias SIM": ("noticiassim.png", "#NoticiasSIM",
-                     "@noticiassim", "#FF9500"),
+                     "@noticiassim", "#FF9500", "noticiassim.com"),
     "TeleMacro": ("telemacro.png", "#TeleMacro",
-                  "@telemacro", "#BF5AF2"),
+                  "@telemacro", "#BF5AF2", "telemacro.net"),
     "Cristianos Unidos": ("cristianosunidos.png", "#CristianosUnidos",
-                          "@cristianosunidos", "#FFD60A"),
+                          "@cristianosunidos", "#FFD60A",
+                          "cristianosunidos.net"),
     "Comunitarios al Día": ("comunitariosaldia.png", "#ComunitariosAlDia",
-                            "@comunitariosaldia", "#30D158"),
+                            "@comunitariosaldia", "#30D158",
+                            "comunitariosaldia.com"),
     "Diario La Vox": ("diariolavox.png", "#DiarioLaVox",
-                      "@diariolavox", "#64D2FF"),
+                      "@diariolavox", "#64D2FF", "diariolavox.com"),
     "Fe y Política": ("feypolitica.png", "#FeYPolitica",
-                      "@feypolitica", "#5E5CE6"),
+                      "@feypolitica", "#5E5CE6", "feypolitica.com"),
     "Líder Municipal": ("lidermunicipal.png", "#LiderMunicipal",
-                        "@lidermunicipal", "#00C7BE"),
+                        "@lidermunicipal", "#00C7BE",
+                        "lidermunicipal.com"),
     "Lo Último de Hoy": ("loultimodehoy.png", "#LoUltimoDeHoy",
-                         "@loultimodehoy", "#FF6482"),
+                         "@loultimodehoy", "#FF6482",
+                         "loultimodehoy.com"),
     "Sociedad Comunitaria": ("sociedadcomunitaria.png",
                              "#SociedadComunitaria",
-                             "@sociedadcomunitaria", "#32ADE6"),
+                             "@sociedadcomunitaria", "#32ADE6",
+                             "sociedadcomunitaria.com"),
     "Ranking Político": ("rankingpolitico.png", "#RankingPolitico",
-                         "@rankingpolitico", "#FF6B00"),
+                         "@rankingpolitico", "#FF6B00",
+                         "rankingpolitico.net"),
     "Villaman con el Pueblo": ("villamanconelpueblo.png",
                                "#VillamanConElPueblo",
-                               "@villamanconelpueblo", "#AC8E68"),
+                               "@villamanconelpueblo", "#AC8E68",
+                               "villamanconelpueblo.com"),
     "El Papá de las Redes": ("elpapadelaredes.png", "#ElPapaDeLasRedes",
-                             "@elpapadelaredes", "#FF375F"),
-    "Sin marca": (None, None, None, None),
+                             "@elpapadelaredes", "#FF375F",
+                             "elpapadelaredes.com"),
+    "Sin marca": (None, None, None, None, None),
 }
 
 SIN_MARCA = "Sin marca"
@@ -87,6 +101,17 @@ def color_medio(medio):
     """
     datos = MEDIOS.get(medio or "")
     return datos[3] if datos else None
+
+
+def web_medio(medio):
+    """
+    Dirección web del medio (ej.: «mediosacn.com») (v2.8): en
+    los medios CON logo va en texto pequeño DEBAJO del logo,
+    pegada a él. None si el medio no tiene web conocida (no se
+    muestra ningún texto).
+    """
+    datos = MEDIOS.get(medio or "")
+    return datos[4] if datos else None
 
 
 def carpeta_marcas():
