@@ -155,6 +155,5 @@ def bloque_texto(numero, datos):
         f"DESCRIPCIÓN:\n{datos['descripcion']}\n\n"
         f"HASHTAGS:\n{' '.join(datos['hashtags'])}\n"
     )
-    if datos.get("portada"):
-        bloque += f"\nPORTADA:\n{datos['portada']}\n"
+    # v2.10: sin bloque PORTADA (la portada se eliminó).
     return bloque

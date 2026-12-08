@@ -47,9 +47,18 @@ clips.py — Detección de los mejores momentos y corte de reels verticales.
      quedan fijas en la misma posición que el logo, sin
      dominio.
 - Multimarca (v2.2; reels DISTINTOS por marca en v2.5): cada
-  marca corta SU máster limpio de SUS momentos (pipeline.py hace
-  el reparto) y aplicar_marca() le pone su logo/nombre encima,
-  sin repetir el análisis.
+  marca corta SU máster de SUS momentos (pipeline.py hace
+  el reparto) — desde la v2.10 ya con su marca quemada en la
+  misma pasada (aplicar_marca() queda como respaldo de
+  compatibilidad), sin repetir el análisis.
+- v2.10 (rapidez y anti-atasco): SIN portada por reel; el
+  análisis de encuadre lee la ventana EN SECUENCIA (nada de
+  búsquedas aleatorias por muestra, cuyo coste explotaba
+  según el contenedor) con presupuesto de 90 s y caché por
+  ventana; tope de 12 tomas por reel; timeout finito en cada
+  encode; y CORTE DE SILENCIOS en los reels por momentos
+  (pausas >0,5 s reducidas a un respiro de 0,15 s, con los
+  subtítulos re-mapeados; nunca en la ruta de video corto).
 - TARJETA DE VIDEO (v2.5 — pedido de José: lo más rápido
   posible): TODOS los encodes salen de la función común
   args_codec()/ejecutar_encode(): h264_nvenc (preset p4) si la
@@ -68,6 +77,7 @@ clips.py — Detección de los mejores momentos y corte de reels verticales.
 import os
 import re
 import subprocess
+import time
 
 ANCHO, ALTO = 1080, 1920
 
@@ -85,22 +95,41 @@ class Cancelado(Exception):
     pass
 
 
-def ejecutar(cmd, cancel_event=None, log=None):
-    """Ejecuta un comando; si se pide cancelar, lo detiene."""
+class TiempoAgotado(RuntimeError):
+    """Un paso externo tardó más que su límite: se corta en vez
+    de dejar el proyecto colgado para siempre (v2.10)."""
+
+
+def ejecutar(cmd, cancel_event=None, log=None, timeout=None):
+    """
+    Ejecuta un comando; si se pide cancelar, lo detiene.
+    `timeout` (v2.10 — caza del atasco real): segundos máximos
+    del paso; si se agota, el proceso se MATA y se levanta
+    TiempoAgotado. Antes ningún paso tenía límite: un ffmpeg
+    atascado dejaba un reel «procesando» durante horas sin que
+    el registro dijera nada. La salida se lee en un hilo para
+    poder vigilar el reloj y la cancelación a la vez.
+    """
+    import threading
     if log:
         log("  $ " + " ".join(str(c) for c in cmd[:3]) + " …")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True,
                             encoding="utf-8", errors="replace")
     salida = []
+
+    def _lector():
+        try:
+            for linea in proc.stdout:
+                salida.append(linea)
+        except Exception:
+            pass
+
+    hilo = threading.Thread(target=_lector, daemon=True)
+    hilo.start()
+    t0 = time.monotonic()
     while True:
-        linea = proc.stdout.readline()
-        if linea:
-            salida.append(linea)
         if proc.poll() is not None:
-            resto = proc.stdout.read()
-            if resto:
-                salida.append(resto)
             break
         if cancel_event is not None and cancel_event.is_set():
             proc.terminate()
@@ -109,6 +138,18 @@ def ejecutar(cmd, cancel_event=None, log=None):
             except subprocess.TimeoutExpired:
                 proc.kill()
             raise Cancelado("Proceso cancelado por el usuario.")
+        if timeout is not None and \
+                time.monotonic() - t0 > timeout:
+            proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            raise TiempoAgotado(
+                f"El paso tardó más de {timeout:.0f} s y se cortó "
+                "para no dejar el proyecto colgado.")
+        time.sleep(0.2)
+    hilo.join(timeout=2)
     if proc.returncode != 0:
         raise RuntimeError("Comando falló (%s):\n%s" %
                            (proc.returncode, "".join(salida)[-2000:]))
@@ -198,11 +239,16 @@ def args_codec(usar_nvenc):
 
 
 def ejecutar_encode(construir_cmd, usar_nvenc, cancel_event=None,
-                    log=None, que="el reel"):
+                    log=None, que="el reel", timeout=None):
     """
     Ejecuta un encode que construir_cmd(args_codec) arma. Si NVENC
     falla EN RUNTIME, reintenta ESE encode con CPU (libx264) sin
     matar el proyecto: el respaldo es por reel (v2.5).
+    `timeout` (v2.10): límite de segundos POR INTENTO; si NVENC
+    se atasca y agota el tiempo, se corta y se reintenta con CPU
+    al momento (sin esperas largas ni bucles: un solo reintento);
+    si la CPU también lo agota, el error sube y ESE reel falla
+    con el motivo en el registro, sin colgar el proyecto.
     La decodificación se deja en CPU a propósito: los filtros de
     la app (crop, subtítulos, overlay) son de CPU, así que bajar
     los frames desde la GPU (-hwaccel cuda) no ahorra trabajo y
@@ -211,18 +257,23 @@ def ejecutar_encode(construir_cmd, usar_nvenc, cancel_event=None,
     """
     try:
         ejecutar(construir_cmd(args_codec(usar_nvenc)),
-                 cancel_event=cancel_event, log=log)
+                 cancel_event=cancel_event, log=log, timeout=timeout)
         return usar_nvenc
     except Cancelado:
         raise
-    except RuntimeError:
+    except RuntimeError as e:
         if not usar_nvenc:
             raise
         if log:
-            log(f"  NVENC falló en {que}; reintentando con el "
-                "procesador (CPU) solo para este reel…")
+            if isinstance(e, TiempoAgotado):
+                log(f"  NVENC tardó demasiado en {que} y se cortó; "
+                    "reintentando con el procesador (CPU) solo "
+                    "para este reel…")
+            else:
+                log(f"  NVENC falló en {que}; reintentando con el "
+                    "procesador (CPU) solo para este reel…")
         ejecutar(construir_cmd(args_codec(False)),
-                 cancel_event=cancel_event, log=log)
+                 cancel_event=cancel_event, log=log, timeout=timeout)
         return False
 
 
@@ -533,7 +584,8 @@ def _cues_del_clip(segmentos, inicio_clip, fin_clip):
     return salida
 
 
-def crear_ass(segmentos, inicio_clip, ruta_ass, medio=None, fin_clip=None):
+def crear_ass(segmentos, inicio_clip, ruta_ass, medio=None, fin_clip=None,
+              mapa_tiempos=None):
     """
     ASS con los subtítulos del clip (tiempos relativos al inicio
     del clip). Formato v2.7: cues cortas de máximo 2 líneas ×
@@ -541,6 +593,12 @@ def crear_ass(segmentos, inicio_clip, ruta_ass, medio=None, fin_clip=None):
     tiene color de acento (marcas.py), el texto del subtítulo
     va en ESE color (contorno negro fuerte para que se lea):
     cada marca se ve diferente. Sin color definido: blanco.
+    `mapa_tiempos` (v2.10 — corte de silencios): función que
+    convierte un tiempo relativo al clip ORIGINAL en el tiempo
+    que le corresponde en el reel ya sin silencios; se aplica
+    a cada cue para que los subtítulos queden sincronizados
+    con la voz tras el recorte (las cues que caen enteras en
+    un silencio eliminado se descartan).
     """
     if fin_clip is None:
         fin_clip = max((s["end"] for s in segmentos), default=inicio_clip)
@@ -571,8 +629,14 @@ def crear_ass(segmentos, inicio_clip, ruta_ass, medio=None, fin_clip=None):
         texto_ass = "\\N".join(_ass_escape(l) for l in cue["lineas"])
         if not texto_ass.strip():
             continue
+        ini_c, fin_c = cue["start"], cue["end"]
+        if mapa_tiempos is not None:
+            ini_c = mapa_tiempos(ini_c)
+            fin_c = mapa_tiempos(fin_c)
+            if fin_c - ini_c < 0.3:
+                continue  # la cue cayó en un silencio eliminado
         lineas.append("Dialogue: 0,%s,%s,ACN,,0,0,0,,%s" %
-                      (_ass_tiempo(cue["start"]), _ass_tiempo(cue["end"]),
+                      (_ass_tiempo(ini_c), _ass_tiempo(fin_c),
                        texto_ass))
     with open(ruta_ass, "w", encoding="utf-8") as f:
         f.write("\n".join(lineas))
@@ -586,10 +650,13 @@ def _ruta_para_filtro(ruta):
     return r
 
 
-# ---------------------------------------------------------------- portada
+# ------------------------------------------------------- fuentes PIL
+# (La portada por reel se ELIMINÓ en la v2.10 — pedido de José
+# para ganar rapidez; estas fuentes quedan porque el texto del
+# DOMINIO móvil de la marca también se dibuja con PIL.)
 def _fuentes_titulo():
     """Rutas candidatas de una fuente TrueType en negrita (Windows
-    y Linux) para dibujar el título de la portada con PIL."""
+    y Linux) para dibujar textos con PIL (dominio de la marca)."""
     return [
         "C:/Windows/Fonts/arialbd.ttf",
         "C:/Windows/Fonts/segoeuib.ttf",
@@ -598,212 +665,6 @@ def _fuentes_titulo():
         "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
     ]
 
-
-def _color_rgb(hex_web):
-    """«#RRGGBB» → (R, G, B). Negro si no es válido."""
-    if hex_web:
-        h = str(hex_web).strip().lstrip("#")
-        if len(h) == 6:
-            try:
-                return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
-            except ValueError:
-                pass
-    return (230, 57, 70)
-
-
-def _dibujar_titulo(img_bgr, titulo, medio):
-    """
-    Dibuja sobre el fotograma (BGR de OpenCV, 1080x1920) la banda
-    inferior de la portada: franja del color de acento de la
-    marca, su @ y el TÍTULO del reel en blanco grande y legible.
-    La banda va ABAJO para no tapar la cara (que suele estar en
-    el centro/arriba). Con PIL (respeta las tildes); si PIL no
-    está, respaldo con Hershey sin tildes. Devuelve la imagen.
-    """
-    import numpy as np
-    alto, ancho = img_bgr.shape[:2]
-    acento_hex = None
-    usuario = None
-    if medio:
-        import marcas as marcas_mod
-        acento_hex = marcas_mod.color_medio(medio)
-        usuario = marcas_mod.usuario_medio(medio)
-    acento = _color_rgb(acento_hex)
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-    except Exception:
-        return _dibujar_titulo_cv2(img_bgr, titulo, usuario, acento)
-    img = Image.fromarray(img_bgr[:, :, ::-1].copy())
-    d = ImageDraw.Draw(img, "RGBA")
-    margen = 64
-    ancho_texto = ancho - margen * 2
-
-    def _fuente(tam):
-        for ruta in _fuentes_titulo():
-            if os.path.isfile(ruta):
-                try:
-                    return ImageFont.truetype(ruta, tam)
-                except Exception:
-                    continue
-        return ImageFont.load_default()
-
-    def _envolver(texto, fuente):
-        lineas, actual = [], ""
-        for palabra in texto.split():
-            prueba = (actual + " " + palabra).strip()
-            if d.textlength(prueba, font=fuente) <= ancho_texto or \
-                    not actual:
-                actual = prueba
-            else:
-                lineas.append(actual)
-                actual = palabra
-        if actual:
-            lineas.append(actual)
-        return lineas
-
-    tam = 96
-    while tam >= 56:
-        fuente = _fuente(tam)
-        lineas = _envolver(titulo or "", fuente)
-        if len(lineas) <= 4:
-            break
-        tam -= 8
-    fuente = _fuente(tam)
-    lineas = _envolver(titulo or "", fuente)[:4]
-    paso = int(tam * 1.18)
-    alto_lineas = paso * len(lineas)
-    alto_usuario = 58 if usuario else 0
-    alto_banda = 44 + alto_usuario + alto_lineas + 48
-    y0 = alto - alto_banda
-    # Banda inferior opaca (tapa el subtítulo quemado del
-    # propio fotograma) + franja de acento arriba
-    d.rectangle([0, y0, ancho, alto], fill=(0, 0, 0, 255))
-    d.rectangle([0, y0, ancho, y0 + 16],
-                fill=acento + (255,))
-    y = y0 + 40
-    if usuario:
-        f_u = _fuente(46)
-        d.text((margen, y), usuario, font=f_u, fill=acento + (255,))
-        y += alto_usuario
-    for linea in lineas:
-        d.text((margen, y), linea, font=fuente,
-               fill=(255, 255, 255, 255))
-        y += paso
-    return np.ascontiguousarray(
-        np.array(img)[:, :, ::-1], dtype=np.uint8)
-
-
-def _dibujar_titulo_cv2(img_bgr, titulo, usuario, acento):
-    """Respaldo sin PIL: banda + título con Hershey (sin tildes)."""
-    import unicodedata
-
-    def _sin_tildes(s):
-        return "".join(c for c in unicodedata.normalize("NFD", s or "")
-                       if unicodedata.category(c) != "Mn")
-
-    import cv2
-    alto, ancho = img_bgr.shape[:2]
-    acento_bgr = (acento[2], acento[1], acento[0])
-    palabras = _sin_tildes(titulo).split()
-    lineas, actual = [], ""
-    for p in palabras:
-        if len(actual) + len(p) + 1 > 24 and actual:
-            lineas.append(actual)
-            actual = p
-        else:
-            actual = (actual + " " + p).strip()
-    if actual:
-        lineas.append(actual)
-    lineas = lineas[:4]
-    alto_banda = 150 + 92 * len(lineas) + (70 if usuario else 0)
-    y0 = alto - alto_banda
-    img = img_bgr.copy()
-    cv2.rectangle(img, (0, y0), (ancho, alto), (0, 0, 0), -1)
-    cv2.rectangle(img, (0, y0), (ancho, y0 + 16), acento_bgr, -1)
-    y = y0 + 78
-    if usuario:
-        cv2.putText(img, _sin_tildes(usuario), (64, y),
-                    cv2.FONT_HERSHEY_DUPLEX, 1.5, acento_bgr, 3,
-                    cv2.LINE_AA)
-        y += 70
-    for linea in lineas:
-        cv2.putText(img, linea, (64, y + 62),
-                    cv2.FONT_HERSHEY_DUPLEX, 2.1, (255, 255, 255), 5,
-                    cv2.LINE_AA)
-        y += 92
-    return img
-
-
-def crear_portada(ruta_reel, titulo, medio, ruta_salida, log=None):
-    """
-    PORTADA DEL REEL (v2.7 — CAMBIO 6 de José): crea el JPG
-    1080x1920 que va JUNTO al reel (reel-01.mp4 →
-    reel-01-portada.jpg). El fotograma se elige entre 5
-    candidatos repartidos por el reel: gana el más NÍTIDO
-    (varianza del Laplaciano con OpenCV), con premio si se
-    detecta la cara de la persona; así se evitan fotogramas
-    borrosos o de transición. Encima va el TÍTULO del reel en
-    el estilo de la marca (su color de acento y su @), en una
-    banda inferior que no tapa la cara.
-    NUNCA lanza: si algo falla, lo anota y devuelve None (el
-    reel ya está hecho; la portada es un extra).
-    """
-    try:
-        import cv2
-        cap = cv2.VideoCapture(ruta_reel)
-        if not cap.isOpened():
-            raise RuntimeError("no se pudo abrir el reel")
-        n = cap.get(cv2.CAP_PROP_FRAME_COUNT)
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        dur = (n / fps) if n else 0.0
-        if dur <= 0:
-            dur = duracion_video(ruta_reel)
-        cascada = None
-        try:
-            c = cv2.CascadeClassifier(os.path.join(
-                cv2.data.haarcascades,
-                "haarcascade_frontalface_default.xml"))
-            if not c.empty():
-                cascada = c
-        except Exception:
-            cascada = None
-        mejor = None  # (puntaje, frame)
-        for frac in (0.18, 0.35, 0.5, 0.65, 0.82):
-            cap.set(cv2.CAP_PROP_POS_MSEC, dur * frac * 1000.0)
-            ok, frame = cap.read()
-            if not ok or frame is None:
-                continue
-            gris = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            nitidez = float(cv2.Laplacian(gris, cv2.CV_64F).var())
-            puntaje = nitidez
-            if cascada is not None:
-                caras = cascada.detectMultiScale(
-                    gris, scaleFactor=1.1, minNeighbors=5,
-                    minSize=(80, 80))
-                if len(caras):
-                    puntaje *= 1.6  # premio: la persona se ve
-            if mejor is None or puntaje > mejor[0]:
-                mejor = (puntaje, frame)
-        cap.release()
-        if mejor is None:
-            raise RuntimeError("sin fotogramas aprovechables")
-        frame = mejor[1]
-        if frame.shape[1] != ANCHO or frame.shape[0] != ALTO:
-            frame = cv2.resize(frame, (ANCHO, ALTO),
-                               interpolation=cv2.INTER_LANCZOS4)
-        frame = _dibujar_titulo(frame, titulo, medio)
-        if not cv2.imwrite(ruta_salida, frame,
-                           [cv2.IMWRITE_JPEG_QUALITY, 88]):
-            raise RuntimeError("no se pudo guardar el JPG")
-        if log:
-            log(f"  Portada creada: {os.path.basename(ruta_salida)} "
-                f"(fotograma nítido, nitidez {mejor[0]:.0f})")
-        return ruta_salida
-    except Exception as e:  # la portada nunca mata el proyecto
-        if log:
-            log(f"  ⚠️ No se pudo crear la portada de "
-                f"{os.path.basename(ruta_reel)}: {e}")
-        return None
 
 
 # ------------------------------------------------- recorte inteligente
@@ -930,14 +791,16 @@ def calcular_trayectoria(video, inicio, dur, log=None, cancel_event=None,
     escala = 640.0 / w if w > 640 else 1.0
     muestras = []          # (t, cx, cy, fuente) en coords. del original
     prev_gray = None
-    t = 0.0
-    while t < dur:
+    t0_analisis = time.monotonic()
+    for t, frame in _iter_muestras(cv2, cap, inicio, dur, paso):
         if cancel_event is not None and cancel_event.is_set():
             cap.release()
             raise Cancelado("Cancelado durante el análisis de encuadre.")
-        cap.set(cv2.CAP_PROP_POS_MSEC, (inicio + t) * 1000.0)
-        ok, frame = cap.read()
-        if not ok:
+        if time.monotonic() - t0_analisis > PRESUPUESTO_ANALISIS_S:
+            if log:
+                log("  ⚠️ El análisis tardó demasiado en este "
+                    "archivo y se cortó con las muestras ya "
+                    "recogidas (el reel sigue).")
             break
         if escala < 1.0:
             frame_a = cv2.resize(frame, (640, int(h * escala)))
@@ -948,7 +811,6 @@ def calcular_trayectoria(video, inicio, dur, log=None, cancel_event=None,
         prev_gray = cv2.cvtColor(frame_a, cv2.COLOR_BGR2GRAY)
         if cx is not None:
             muestras.append((t, cx / escala, cy / escala, fuente))
-        t += paso
     cap.release()
     if not muestras:
         if log:
@@ -993,6 +855,72 @@ UMBRAL_CORTE_BHATT_V29 = 0.10
 MIN_TOMA_V29 = 1.0          # ninguna toma dura menos de 1 s: los
                             # tramos más cortos se fusionan con la
                             # toma vecina
+# v2.10 — topes anti-atasco (caza del atasco real en la PC de
+# José: un reel se quedó «procesando» casi una hora):
+MAX_TOMAS_REEL = 12         # tope de tomas por reel: con más
+                            # cortes que eso (videos con muchos
+                            # gráficos/transiciones), las tomas
+                            # vecinas más cortas se fusionan
+                            # hasta quedar en el tope; el grafo
+                            # de filtros del render no explota.
+PRESUPUESTO_ANALISIS_S = 90.0   # segundos de reloj máximos del
+                            # muestreo de encuadre por ventana:
+                            # si se agota, se sigue con las
+                            # muestras ya recogidas (o el
+                            # respaldo) y queda dicho en el
+                            # registro. Ningún análisis puede
+                            # ya colgar un reel.
+
+
+def _iter_muestras(cv2, cap, inicio, dur, paso):
+    """
+    Itera (t, frame) de las muestras de una ventana LEYENDO EN
+    SECUENCIA (v2.10): un solo posicionamiento inicial y luego
+    lectura corrida, quedándose con el primer frame de cada
+    instante de muestra. Reemplaza al muestreo por BÚSQUEDAS
+    aleatorias (cap.set + read por cada muestra, ~125 por
+    ventana): medido el 2026-12-08, una ventana de 50 s costaba
+    27 s en un MP4 amable, 36-38 s en un MP4 con keyframes a
+    10 s y 136 s en un .TS de live (cada búsqueda decodifica
+    desde el keyframe anterior y en TS el posicionamiento es
+    errático, con tormenta de errores del decodificador); en
+    archivos peores el coste por búsqueda crece sin tope y el
+    reel parecía colgado. En secuencia, el análisis cuesta
+    como mucho decodificar la ventana UNA vez, esté donde esté
+    dentro del video y venga en el contenedor que venga.
+    """
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    if not fps or fps <= 0 or fps > 240:
+        fps = 30.0
+    cap.set(cv2.CAP_PROP_POS_MSEC, float(inicio) * 1000.0)
+    objetivo = 0.0
+    indice = 0
+    while objetivo < dur:
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            return
+        t_frame = indice / fps
+        indice += 1
+        if t_frame >= objetivo - 1e-6:
+            yield objetivo, frame
+            objetivo += paso
+
+
+def _fusionar_tomas_exceso(limites, maximo):
+    """
+    Si los límites dejan más de `maximo` tomas, fusiona una y
+    otra vez el par adyacente de duración combinada MENOR
+    (quita el corte que menos se nota) hasta quedar en el tope.
+    """
+    limites = list(limites)
+    while len(limites) - 1 > maximo and len(limites) > 2:
+        mejor_i, mejor_d = None, None
+        for i in range(len(limites) - 2):
+            d = limites[i + 2] - limites[i]
+            if mejor_d is None or d < mejor_d:
+                mejor_i, mejor_d = i, d
+        del limites[mejor_i + 1]
+    return limites
 
 
 def _cargar_cascadas_caras(cv2):
@@ -1261,7 +1189,7 @@ def _encuadre_de_toma(muestras_toma, cw, ch, cw2, ch2, w, h):
             "motivo": "sin caras: ventana central", "caras": 0}
 
 
-def analizar_encuadre(video, inicio, dur, log=None, cancel_event=None):
+def _analizar_encuadre(video, inicio, dur, log=None, cancel_event=None):
     """
     ENCUADRE v2.9 (corrección de José, 2026-12-08) — FIJO POR
     TOMAS, sin seguimiento (el seguimiento suave de la v2.8 se
@@ -1335,15 +1263,16 @@ def analizar_encuadre(video, inicio, dur, log=None, cancel_event=None):
     escala = 640.0 / w if w > 640 else 1.0
     muestras = []          # {"t", "caras", "bhatt", "dif"}
     prev_hist = prev_mini = None
-    t = 0.0
-    while t < dur:
+    t0_analisis = time.monotonic()
+    presupuesto_agotado = False
+    for t, frame in _iter_muestras(cv2, cap, inicio, dur,
+                                   PASO_MUESTREO_V29):
         if cancel_event is not None and cancel_event.is_set():
             cap.release()
             raise Cancelado("Cancelado durante el análisis de "
                             "encuadre.")
-        cap.set(cv2.CAP_PROP_POS_MSEC, (inicio + t) * 1000.0)
-        ok, frame = cap.read()
-        if not ok:
+        if time.monotonic() - t0_analisis > PRESUPUESTO_ANALISIS_S:
+            presupuesto_agotado = True
             break
         if escala < 1.0:
             frame_a = cv2.resize(frame, (640, int(h * escala)))
@@ -1369,14 +1298,32 @@ def analizar_encuadre(video, inicio, dur, log=None, cancel_event=None):
         muestras.append({"t": t, "caras": caras,
                          "bhatt": bhatt, "dif": dif})
         prev_hist, prev_mini = hist, mini
-        t += PASO_MUESTREO_V29
     cap.release()
+    if presupuesto_agotado:
+        if log:
+            log("  ⚠️ El análisis de encuadre tardó demasiado "
+                "en este archivo y se cortó con las muestras "
+                f"ya recogidas ({len(muestras)}); el reel sigue "
+                "con ese encuadre, sin colgarse.")
+        if len(muestras) < 3:
+            return _respaldo_fijo()
     if not muestras:
         return _respaldo_fijo()
     cortes = [m["t"] for m in muestras
               if m["bhatt"] >= UMBRAL_CORTE_BHATT_V29
               and m["dif"] >= UMBRAL_CORTE_DIF_V29]
     limites = _limites_de_tomas(cortes, dur)
+    if len(limites) - 1 > MAX_TOMAS_REEL:
+        # Video con muchísimos cambios (gráficos, transiciones,
+        # flashes): sin tope, el render armaría decenas de
+        # segmentos y se haría eterno. Se fusionan las tomas
+        # vecinas más cortas hasta el tope (v2.10).
+        limites = _fusionar_tomas_exceso(limites, MAX_TOMAS_REEL)
+        if log:
+            log(f"  ⚠️ Este tramo tenía más de {MAX_TOMAS_REEL} "
+                "cambios de cámara/gráficos: se agruparon las "
+                f"tomas en {len(limites) - 1} para que el render "
+                "no se dispare.")
     tomas = []
     for i in range(len(limites) - 1):
         t0, t1 = limites[i], limites[i + 1]
@@ -1412,6 +1359,40 @@ def analizar_encuadre(video, inicio, dur, log=None, cancel_event=None):
     return {"modo": "tomas", "cw": cw, "ch": ch,
             "cw2": cw2, "ch2": ch2, "tomas": tomas,
             "fuente": "por-tomas"}
+
+
+_CACHE_ENCUADRE = {}
+
+
+def analizar_encuadre(video, inicio, dur, log=None, cancel_event=None):
+    """
+    analizar_encuadre con CACHÉ exacta (v2.10): si la misma
+    ventana del mismo archivo (misma ruta, tamaño y fecha) ya
+    se analizó en este proceso — pasa cuando un mismo momento
+    se reutiliza para otra marca en el relleno multimarca — se
+    devuelve el resultado guardado sin repetir el análisis.
+    El análisis es determinista: mismos datos, mismo encuadre.
+    """
+    clave = None
+    try:
+        st = os.stat(video)
+        clave = (os.path.abspath(video), st.st_size,
+                 int(st.st_mtime), round(float(inicio), 2),
+                 round(float(dur), 2))
+    except OSError:
+        clave = None
+    if clave is not None and clave in _CACHE_ENCUADRE:
+        if log:
+            log("  Encuadre de esta ventana ya calculado: se "
+                "reutiliza, sin repetir el análisis.")
+        return _CACHE_ENCUADRE[clave]
+    res = _analizar_encuadre(video, inicio, dur, log=log,
+                             cancel_event=cancel_event)
+    if clave is not None:
+        if len(_CACHE_ENCUADRE) >= 16:
+            _CACHE_ENCUADRE.pop(next(iter(_CACHE_ENCUADRE)))
+        _CACHE_ENCUADRE[clave] = res
+    return res
 
 
 # ------------------------------------------------------------------ marca
@@ -1600,10 +1581,117 @@ def _partes_marca(etiqueta_base, idx_marca, idx_dominio,
     return partes
 
 
+# ------------------------------------------- v2.10: cortar silencios
+# Pedido de José: los reels por momentos (y los tramos de live)
+# deben salir MÁS ÁGILES: fuera las pausas largas. Se detectan
+# los silencios del audio con el silencedetect de ffmpeg y se
+# recorta de cada pausa lo que pase del respiro, SIN tocar la
+# voz: los subtítulos se re-mapean a los tiempos nuevos con
+# _mapa_tiempos_silencios para que sigan sincronizados.
+# NO se aplica a la ruta de video corto (≤90 s): ese va
+# COMPLETO y original por regla expresa de José (pipeline pasa
+# cortar_silencios=False).
+SILENCIO_UMBRAL_DB = "-38dB"
+SILENCIO_MIN_S = 0.5        # pausa que ya se recorta
+SILENCIO_RESPIRO_S = 0.15   # respiro natural que se deja
+SILENCIO_MAX_FRACCION = 0.6  # si el «silencio» pasa del 60 %
+                            # de la ventana (¿música?), no se
+                            # corta nada: mejor no destrozar
+                            # el reel por una mala detección.
+
+# Tiempos del último corte, para la línea «⏱️ Reel N: …» del
+# registro (v2.10: que ningún atasco sea invisible).
+TIEMPOS_ULTIMO_CORTE = {"analisis": 0.0, "silencios": 0.0,
+                        "render": 0.0}
+
+
+def detectar_silencios(video, inicio, dur, log=None,
+                       cancel_event=None):
+    """
+    Silencios [(s, e)] RELATIVOS al inicio de la ventana, con
+    el silencedetect de ffmpeg sobre el audio del tramo. Sin
+    audio o si la detección falla: lista vacía (el reel va sin
+    recorte de pausas; nunca se rompe por esto).
+    """
+    if not _tiene_audio(video):
+        return []
+    cmd = ["ffmpeg", "-hide_banner", "-ss", "%.3f" % inicio,
+           "-t", "%.3f" % dur, "-i", video, "-vn", "-af",
+           "silencedetect=noise=%s:d=%.2f" % (SILENCIO_UMBRAL_DB,
+                                              SILENCIO_MIN_S),
+           "-f", "null", "-"]
+    try:
+        salida = ejecutar(cmd, cancel_event=cancel_event,
+                          log=None, timeout=120)
+    except Exception as e:
+        if log:
+            log(f"  (No se pudieron detectar los silencios: "
+                f"{e}; el reel va sin recorte de pausas.)")
+        return []
+    silencios = []
+    abierto = None
+    for linea in salida.splitlines():
+        m = re.search(r"silence_start:\s*([\d.]+)", linea)
+        if m:
+            abierto = float(m.group(1))
+            continue
+        m = re.search(r"silence_end:\s*([\d.]+)", linea)
+        if m and abierto is not None:
+            silencios.append((abierto, float(m.group(1))))
+            abierto = None
+    if abierto is not None:
+        silencios.append((abierto, float(dur)))
+    return [(max(0.0, s), min(float(dur), e))
+            for (s, e) in silencios
+            if e - s >= SILENCIO_MIN_S]
+
+
+def _segmentos_conservados(dur, silencios):
+    """
+    Tramos que SE QUEDAN [(a, b)] relativos a la ventana tras
+    recortar de cada silencio lo que pase del respiro (de una
+    pausa [s, e] se conserva [s, s+respiro] y se elimina el
+    resto hasta e; si la pausa llega al final, el reel termina
+    en el respiro).
+    """
+    conservados = []
+    cursor = 0.0
+    for (s, e) in sorted(silencios):
+        corte = s + SILENCIO_RESPIRO_S
+        if corte > cursor:
+            conservados.append((cursor, corte))
+        cursor = max(cursor, e)
+    if cursor < dur:
+        conservados.append((cursor, float(dur)))
+    return [(a, b) for (a, b) in conservados if b - a >= 0.05]
+
+
+def _mapa_tiempos_silencios(conservados):
+    """
+    Devuelve (mapa, duración_nueva): mapa(t) convierte un
+    tiempo de la ventana ORIGINAL en su tiempo en el reel ya
+    sin silencios (un instante dentro de una pausa eliminada
+    cae en el punto del corte). Lo usan los subtítulos para
+    seguir sincronizados tras el recorte.
+    """
+    def mapa(t):
+        nuevo = 0.0
+        for (a, b) in conservados:
+            if t <= a:
+                break
+            if t < b:
+                return nuevo + (t - a)
+            nuevo += b - a
+        return nuevo
+
+    total = sum(b - a for a, b in conservados)
+    return mapa, total
+
+
 # ------------------------------------------------------------------- corte
 def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
                 usar_nvenc=False, cancel_event=None, log=None, medio=None,
-                medio_subtitulos=None):
+                medio_subtitulos=None, cortar_silencios=True):
     """
     Corta un reel vertical 1080x1920 A PANTALLA COMPLETA con el
     encuadre por tomas de analizar_encuadre() (v2.9: encuadre
@@ -1617,28 +1705,87 @@ def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
     el logo FIJO un poco bajo el centro — con su dominio
     moviéndose SOLO por los bordes si el medio tiene logo y
     web — o su @ en texto fijo en esa misma posición si no
-    tiene logo; en el flujo multimarca se llama con medio=None
-    para el máster limpio y la marca se aplica después con
-    aplicar_marca(). `medio_subtitulos` (v2.7) tiñe SOLO los
-    subtítulos con el color de acento de ese medio, sin poner
-    su logo: así cada marca tiene sus subtítulos de su color
-    aunque el máster se corte sin marca. Verifica el resultado
-    con ffprobe.
+    tiene logo. Desde la v2.10 el flujo multimarca corta el
+    máster YA con la marca de su medio quemada (los másters
+    son por marca desde la v2.7: la clave de caché incluye el
+    medio y los subtítulos van teñidos por marca), así que el
+    máster ES el reel final y se ahorra el segundo encode
+    completo que hacía aplicar_marca(). `medio_subtitulos`
+    (v2.7) tiñe SOLO los subtítulos con el color de acento de
+    ese medio, sin poner su logo. Verifica el resultado con
+    ffprobe.
+    `cortar_silencios` (v2.10): si es True, se recortan las
+    pausas silenciosas largas de la ventana (ver la sección
+    de silencios); pipeline lo pasa en False SOLO en la ruta
+    de video corto (≤90 s: completo y original, regla de
+    José). Los tiempos de cada paso quedan en
+    TIEMPOS_ULTIMO_CORTE para la línea «⏱️ Reel N» del
+    registro.
     """
     inicio = ventana["start"]
     dur = ventana["end"] - ventana["start"]
-    crear_ass(segmentos, inicio, ruta_ass,
-              medio=medio_subtitulos or medio, fin_clip=ventana["end"])
+    TIEMPOS_ULTIMO_CORTE.update(
+        {"analisis": 0.0, "silencios": 0.0, "render": 0.0})
 
+    # --- v2.10: silencios de la ventana (antes del ASS, porque
+    # los subtítulos se re-mapean a los tiempos nuevos) ---
+    conservados = None
+    mapa = None
+    if cortar_silencios:
+        t0_s = time.monotonic()
+        silencios = detectar_silencios(
+            video, inicio, dur, log=log, cancel_event=cancel_event)
+        TIEMPOS_ULTIMO_CORTE["silencios"] = \
+            time.monotonic() - t0_s
+        if silencios:
+            total_sil = sum(e - s for s, e in silencios)
+            if total_sil <= SILENCIO_MAX_FRACCION * dur:
+                cand = _segmentos_conservados(dur, silencios)
+                mapa_c, dur_nueva = \
+                    _mapa_tiempos_silencios(cand)
+                if cand and dur_nueva >= 3.0 and \
+                        dur - dur_nueva > 0.05:
+                    conservados, mapa = cand, mapa_c
+                    if log:
+                        log(f"  ✂️ Silencios cortados: "
+                            f"{len(silencios)} pausa(s) larga(s); "
+                            f"el reel pasa de {dur:.0f} s a "
+                            f"{dur_nueva:.0f} s (más ágil, la "
+                            "voz queda intacta).")
+                else:
+                    mapa = None
+            elif log:
+                log("  (Casi todo este tramo es silencio o "
+                    "música: no se cortan pausas en este reel.)")
+
+    crear_ass(segmentos, inicio, ruta_ass,
+              medio=medio_subtitulos or medio,
+              fin_clip=ventana["end"], mapa_tiempos=mapa)
+
+    t0_a = time.monotonic()
     enc = analizar_encuadre(video, inicio, dur, log=log,
                             cancel_event=cancel_event)
+    TIEMPOS_ULTIMO_CORTE["analisis"] = time.monotonic() - t0_a
     con_audio = _tiene_audio(video)
     cw, ch = enc["cw"], enc["ch"]
     cw2, ch2 = enc["cw2"], enc["ch2"]
+    # Piezas de video: las tomas del encuadre; si hay corte de
+    # silencios, cada toma se intersecta con los tramos que se
+    # conservan (la unión sigue cubriendo la voz en orden).
+    if conservados:
+        tramos_video = []
+        for toma in enc["tomas"]:
+            for (a, b) in conservados:
+                p0 = max(toma["t0"], a)
+                p1 = min(toma["t1"], b)
+                if p1 - p0 >= 0.05:
+                    tramos_video.append((p0, p1, toma))
+    else:
+        tramos_video = [(t["t0"], t["t1"], t)
+                        for t in enc["tomas"]]
     partes = []
     piezas = []
-    for i, toma in enumerate(enc["tomas"]):
-        t0, t1 = toma["t0"], toma["t1"]
+    for i, (t0, t1, toma) in enumerate(tramos_video):
         if t1 - t0 < 0.05:
             continue
         if toma["modo"] == "dos":
@@ -1650,7 +1797,7 @@ def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
                 partes.append(
                     "[0:v]trim=start=%.3f:end=%.3f,"
                     "setpts=PTS-STARTPTS,crop=%d:%d:%d:%d,"
-                    "scale=%d:%d:flags=lanczos[vh%d_%d]"
+                    "scale=%d:%d:flags=lanczos,setsar=1[vh%d_%d]"
                     % (t0, t1, cw2, ch2, x, y, ANCHO, ALTO // 2,
                        i, j))
             partes.append("[vh%d_0][vh%d_1]vstack=inputs=2[vp%d]"
@@ -1659,24 +1806,44 @@ def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
             partes.append(
                 "[0:v]trim=start=%.3f:end=%.3f,"
                 "setpts=PTS-STARTPTS,crop=%d:%d:%d:%d,"
-                "scale=%d:%d:flags=lanczos[vp%d]"
+                # setsar=1 (v2.10): concat exige el MISMO SAR en
+                # todas las piezas; al variar el ancho del crop
+                # por toma, scale dejaba SAR distintos (404:405
+                # contra 1:1) y ffmpeg abortaba con error 234.
+                # Forzar SAR 1:1 por pieza no cambia la imagen
+                # (el tamaño final ya es 1080x1920).
+                "scale=%d:%d:flags=lanczos,setsar=1[vp%d]"
                 % (t0, t1, cw, ch, toma["x"], toma["y"],
                    ANCHO, ALTO, i))
         piezas.append("[vp%d]" % i)
     if not piezas:
         partes.append(
             "[0:v]trim=start=0:end=%.3f,setpts=PTS-STARTPTS,"
-            "crop=%d:%d:0:0,scale=%d:%d:flags=lanczos[vp0]"
+            "crop=%d:%d:0:0,scale=%d:%d:flags=lanczos,setsar=1[vp0]"
             % (dur, cw, ch, ANCHO, ALTO))
         piezas = ["[vp0]"]
     partes.append("%sconcat=n=%d:v=1:a=0[vcat]"
                   % ("".join(piezas), len(piezas)))
     if con_audio:
-        # El audio va entero, sin segmentar (las piezas de video
-        # cubren [0, dur] completas y en orden).
-        partes.append(
-            "[0:a]atrim=start=0:end=%.3f,asetpts=PTS-STARTPTS"
-            "[acat]" % dur)
+        if conservados:
+            # El audio se corta EXACTAMENTE igual que el video
+            # (mismos tramos conservados, en orden): la voz y
+            # la imagen no se desincronizan.
+            etiquetas_a = []
+            for k, (a, b) in enumerate(conservados):
+                partes.append(
+                    "[0:a]atrim=start=%.3f:end=%.3f,"
+                    "asetpts=PTS-STARTPTS[ac%d]" % (a, b, k))
+                etiquetas_a.append("[ac%d]" % k)
+            partes.append(
+                "%sconcat=n=%d:v=0:a=1[acat]"
+                % ("".join(etiquetas_a), len(etiquetas_a)))
+        else:
+            # El audio va entero, sin segmentar (las piezas de
+            # video cubren [0, dur] completas y en orden).
+            partes.append(
+                "[0:a]atrim=start=0:end=%.3f,asetpts=PTS-STARTPTS"
+                "[acat]" % dur)
     partes.append(
         "[vcat]subtitles='%s',format=yuv420p,"
         "setparams=range=limited:colorspace=bt709:color_primaries=bt709:"
@@ -1708,9 +1875,22 @@ def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
                 "-movflags", "+faststart", ruta_salida]
         return cmd
 
+    # Timeout del encode (v2.10): generoso (12× la duración
+    # del reel, mínimo 300 s) pero FINITO: un encode atascado
+    # se corta y cae al respaldo de CPU, y si también se
+    # atasca, el reel falla con el motivo en el registro en
+    # vez de quedarse «procesando» para siempre.
+    t0_r = time.monotonic()
     ejecutar_encode(_cmd, usar_nvenc, cancel_event=cancel_event,
-                    log=log, que="el corte del reel")
-    return _verificar_reel(ruta_salida)
+                    log=log, que="el corte del reel",
+                    timeout=max(300.0, 12.0 * dur))
+    TIEMPOS_ULTIMO_CORTE["render"] = time.monotonic() - t0_r
+    info = _verificar_reel(ruta_salida)
+    try:
+        info["duracion_real"] = round(duracion_video(ruta_salida), 2)
+    except Exception:
+        pass
+    return info
 
 
 def _verificar_reel(ruta_salida):
@@ -1742,6 +1922,10 @@ def aplicar_marca(video_master, ruta_salida, medio, usar_nvenc=False,
     reel MÁSTER limpio (ya cortado, con subtítulos y encuadre),
     poniendo encima su marca. Es un re-encode rápido: no se
     repite descarga, transcripción ni detección de momentos.
+    (v2.10: pipeline ya NO la usa en el flujo normal — el
+    máster se corta con la marca quemada en una sola pasada y
+    eso ahorra un encode completo por reel; esta función
+    queda como vía de compatibilidad/respaldo.)
     v2.9 (corrección de José): el LOGO va FIJO, centrado en
     horizontal y un poco MÁS ABAJO del centro (centro vertical
     al 58 % del alto), ~38 % del ancho y opacidad ~0.75, SIN
@@ -1787,7 +1971,8 @@ def aplicar_marca(video_master, ruta_salida, medio, usar_nvenc=False,
             return cmd
 
         ejecutar_encode(_cmd, usar_nvenc, cancel_event=cancel_event,
-                        log=log, que="la puesta de la marca")
+                        log=log, que="la puesta de la marca",
+                        timeout=300.0)
         return _verificar_reel(ruta_salida)
     finally:
         shutil.rmtree(carpeta_tmp, ignore_errors=True)

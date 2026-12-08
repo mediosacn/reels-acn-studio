@@ -618,7 +618,6 @@ https://www.facebook.com/..."></textarea>
     el «manifiesto-reels.json» con todos los reels listos
     (medio, título, descripción, hashtags y ruta) para que
     otra IA los elija y los programe. Cada reel trae además
-    su imagen de portada (junto al video, con su título) y
     su «hora_sugerida»: máximo 12 reels por día y el mismo
     tema nunca a la misma hora. También puedes SUBIR un
     video de tu PC (.mp4, .mov, .mkv o .webm): queda en la

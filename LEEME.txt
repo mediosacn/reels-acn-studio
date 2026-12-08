@@ -39,12 +39,13 @@ siempre (SalidaReels y Trabajo) NO cambian de nombre.
   nuevos sin duplicar y sin borrar los anteriores.
   (El esquema completo de campos está más abajo, en
   «EL MANIFIESTO DE REELS».)
-* CADA REEL LLEVA SU PORTADA: junto a cada reel queda
-  su imagen de portada (reel-01-portada.jpg): el mejor
-  fotograma de ese momento, nítido y con la persona
-  visible, con el TÍTULO del reel encima en el color
-  de su marca (banda abajo, sin tapar la cara). La
-  ruta de la portada va también en el manifiesto.
+* SIN PORTADA Y MÁS RÁPIDO (v2.10): los reels ya no
+  llevan imagen de portada: se eliminó para que cada
+  reel se haga más rápido. Además, en los reels por
+  momentos las pausas largas de silencio se cortan
+  solas (el reel queda más ágil, sin tocar la voz), y
+  en un live los clips pedidos son el TOTAL por marca
+  entre todos los tramos (no por tramo).
 * HORARIOS SUGERIDOS QUE NO HUELEN A ROBOT: cada reel
   del manifiesto trae su «hora_sugerida» calculada:
   máximo 12 reels por día, minutos nunca redondos
@@ -271,10 +272,6 @@ Esquema de campos (en español):
                   en el disco (es la clave única).
     archivo     → solo el nombre del archivo
                   (ej.: "reel-01.mp4").
-    portada     → ruta COMPLETA de la imagen de portada
-                  del reel (JPG 1080x1920, junto al reel:
-                  el mejor fotograma del momento con el
-                  título encima en el estilo de la marca).
     titulo      → el título listo para publicar.
     descripcion → la descripción lista para publicar.
     hashtags    → la lista de hashtags (el quinto es el

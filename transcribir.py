@@ -34,7 +34,21 @@ def _cargar_wav_numpy(ruta_wav):
     return audio
 
 
+_MODELOS = {}
+
+
 def _cargar_modelo(nombre_modelo, log):
+    # CACHÉ DEL MODELO (v2.10 — rapidez): cargar Whisper cuesta
+    # segundos y memoria; antes se cargaba EN CADA llamada
+    # (en un live, una vez por tramo; en la cola del servidor,
+    # una vez por proyecto). Ahora el modelo queda cargado en
+    # el proceso y se reutiliza en todos los tramos, reels y
+    # proyectos de la sesión, sin cambiar la transcripción.
+    if nombre_modelo in _MODELOS:
+        if log:
+            log("Whisper ya estaba cargado: se reutiliza "
+                "(sin volver a cargarlo).")
+        return _MODELOS[nombre_modelo]
     from faster_whisper import WhisperModel
     # Tarjeta primero (v2.5 — pedido de José: usar la GPU lo más
     # posible): CUDA con int8_float16, el tipo que cabe en los
@@ -61,6 +75,7 @@ def _cargar_modelo(nombre_modelo, log):
                     log("🐢 Transcribiendo con procesador (CPU), "
                         "más lento: no se pudo usar la tarjeta "
                         "de video.")
+            _MODELOS[nombre_modelo] = modelo
             return modelo
         except Exception as e:  # sin GPU / sin CUDA → siguiente intento
             ultimo_error = e
