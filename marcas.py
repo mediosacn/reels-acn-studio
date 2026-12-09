@@ -13,12 +13,14 @@ Cada proyecto elige un medio y sus reels salen con la marca puesta:
 - Cada medio tiene además su COLOR de acento (v2.7): los
   subtítulos de sus reels llevan ese color, para que se vean
   diferentes entre marcas.
-- Cada medio tiene su WEB (v2.9): en los medios CON logo, la
-  dirección de su página va en texto pequeño que se mueve
-  SOLO por los bordes del reel cada 3 segundos; el LOGO va
-  FIJO, un poco más abajo del centro, sin moverse (ver
-  clips.py). Sin web conocida, no se muestra texto. Los
-  medios sin logo (su marca es el @) no muestran dominio.
+- Cada medio tiene su WEB (v2.9; FIJA desde la v2.11): en
+  los medios CON logo, la dirección de su página va en
+  texto pequeño FIJO en una posición de los bordes ASIGNADA
+  a ese medio (cada medio tiene la suya, distinta de la de
+  los demás: ver posicion_dominio()); el LOGO va FIJO, un
+  poco más abajo del centro, sin moverse (ver clips.py).
+  Sin web conocida, no se muestra texto. Los medios sin
+  logo (su marca es el @) no muestran dominio.
 - En los textos, el hashtag propio del medio va como QUINTO hashtag
   (regla de José: 5 hashtags, el quinto es el del propio medio) y el
   nombre del medio aparece en la descripción.
@@ -107,13 +109,44 @@ def color_medio(medio):
 
 def web_medio(medio):
     """
-    Dirección web del medio (ej.: «mediosacn.com») (v2.9): en
-    los medios CON logo va en texto pequeño que se mueve SOLO
-    por los bordes del reel cada 3 s (el logo va fijo). None
+    Dirección web del medio (ej.: «mediosacn.com»): en los
+    medios CON logo va en texto pequeño FIJO en la posición
+    propia del medio (v2.11; el logo también va fijo). None
     si el medio no tiene web conocida (no se muestra texto).
     """
     datos = MEDIOS.get(medio or "")
     return datos[4] if datos else None
+
+
+# Posiciones de borde entre las que se REPARTE el dominio
+# (v2.11): en este orden, una por medio con web, según su
+# orden en MEDIOS. Las coordenadas concretas (que nunca
+# caen sobre el logo ni sobre los subtítulos) viven en
+# clips.py (_xy_dominio).
+POSICIONES_DOMINIO = ("arriba-izquierda", "arriba-derecha",
+                      "medio-izquierda", "medio-derecha",
+                      "abajo-izquierda", "abajo-derecha")
+
+
+def posicion_dominio(medio):
+    """
+    Posición FIJA del dominio del medio (v2.11 — pedido de
+    José: fuera el dominio que cambiaba de lugar cada 3 s;
+    ahora cada medio tiene SU lugar, distinto del de los
+    demás). El reparto es determinista y estable: los
+    medios CON web, en el orden en que están en MEDIOS,
+    reciben por turno las 6 posiciones de POSICIONES_DOMINIO
+    (los primeros 6 medios tienen todos posiciones
+    distintas; del séptimo en adelante la rotación se
+    repite). None si el medio no tiene web (no muestra
+    dominio).
+    """
+    con_web = [nombre for nombre, datos in MEDIOS.items()
+               if datos[4]]
+    if medio not in con_web:
+        return None
+    return POSICIONES_DOMINIO[con_web.index(medio)
+                              % len(POSICIONES_DOMINIO)]
 
 
 def carpeta_marcas():

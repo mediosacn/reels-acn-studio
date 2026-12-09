@@ -3,6 +3,28 @@
   Lee esto completo antes de usarla. Está en palabras simples.
 ============================================================
 
+NOVEDADES DE LA v2.11 (dos ajustes pedidos por José)
+-----------------------------------------------------
+* LOS SILENCIOS SE CORTAN MUCHO MENOS: antes se cortaba
+  toda pausa de más de medio segundo y se dejaba un
+  respiro cortito, y se sentía demasiado cortado. Ahora
+  SOLO se cortan los silencios de MÁS DE 3 SEGUNDOS, y
+  se dejan en 1 SEGUNDO entero de silencio. Las pausas
+  normales (de 3 segundos o menos) quedan intactas, la
+  voz no se toca y los subtítulos siguen sincronizados.
+  Como siempre, los videos de 90 segundos o menos van
+  completos y originales, sin corte de silencios.
+* EL DOMINIO YA NO SE MUEVE: la dirección web del medio
+  (mediosacn.com y las demás, solo en los medios con
+  logo) ya NO cambia de lugar cada 3 segundos. Ahora va
+  FIJA todo el reel, en UN lugar propio de cada medio:
+  cada medio tiene el suyo, distinto del de los demás
+  (uno arriba a la izquierda, otro arriba a la derecha,
+  otro a un lado, otro abajo…), repartidos por los
+  bordes, sin caer nunca sobre el logo ni sobre los
+  subtítulos. El logo sigue fijo, un poco más abajo del
+  centro, como estaba.
+
 NOVEDADES DE LA v2.7 (tus nueve cambios)
 ----------------------------------------
 LA APP SE LLAMA KORTEO desde esta versión. Su frase:

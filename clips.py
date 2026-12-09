@@ -35,17 +35,18 @@ clips.py — Detección de los mejores momentos y corte de reels verticales.
      persistentes, esa toma va en pantalla dividida FIJA
      (1080x960 por mitad; ARRIBA quien HABLA, por el movimiento
      de su boca; si no es concluyente, la cara más grande).
-  2) LOGO FIJO, DOMINIO MÓVIL: el logo vuelve a quedar FIJO
-     todo el reel, un poco MÁS ABAJO del centro (centro vertical
-     al 58 % del alto), como siempre en tamaño y transparencia.
-     Lo que se mueve es el DOMINIO del medio (mediosacn.com y
-     demás, solo medios CON logo y web): texto pequeño que va
-     SOLO y cambia de lugar cada 3 s por los BORDES (arriba-
-     izquierda, arriba-derecha, medio-izquierda, medio-derecha,
-     abajo-izquierda, abajo-derecha), NUNCA sobre el logo ni
-     sobre los subtítulos. Las marcas sin logo (su @ en texto)
-     quedan fijas en la misma posición que el logo, sin
-     dominio.
+  2) LOGO FIJO, DOMINIO FIJO EN SU PROPIO LUGAR (v2.11 —
+     corrección de José sobre el dominio móvil de la v2.9):
+     el logo queda FIJO todo el reel, un poco MÁS ABAJO del
+     centro (centro vertical al 58 % del alto), como siempre
+     en tamaño y transparencia. El DOMINIO del medio
+     (mediosacn.com y demás, solo medios CON logo y web)
+     también va FIJO todo el reel, en UNA posición de los
+     BORDES asignada a ESE medio (cada medio tiene la suya,
+     distinta de la de los demás: ver posicion_dominio() en
+     marcas.py), NUNCA sobre el logo ni sobre los
+     subtítulos. Las marcas sin logo (su @ en texto) quedan
+     fijas en la misma posición que el logo, sin dominio.
 - Multimarca (v2.2; reels DISTINTOS por marca en v2.5): cada
   marca corta SU máster de SUS momentos (pipeline.py hace
   el reparto) — desde la v2.10 ya con su marca quemada en la
@@ -57,8 +58,10 @@ clips.py — Detección de los mejores momentos y corte de reels verticales.
   según el contenedor) con presupuesto de 90 s y caché por
   ventana; tope de 12 tomas por reel; timeout finito en cada
   encode; y CORTE DE SILENCIOS en los reels por momentos
-  (pausas >0,5 s reducidas a un respiro de 0,15 s, con los
-  subtítulos re-mapeados; nunca en la ruta de video corto).
+  (v2.11 — suavizado a pedido de José: SOLO se recortan
+  los silencios MAYORES de 3 s y se reducen a 1 s entero,
+  con los subtítulos re-mapeados; nunca en la ruta de
+  video corto).
 - TARJETA DE VIDEO (v2.5 — pedido de José: lo más rápido
   posible): TODOS los encodes salen de la función común
   args_codec()/ejecutar_encode(): h264_nvenc (preset p4) si la
@@ -653,7 +656,7 @@ def _ruta_para_filtro(ruta):
 # ------------------------------------------------------- fuentes PIL
 # (La portada por reel se ELIMINÓ en la v2.10 — pedido de José
 # para ganar rapidez; estas fuentes quedan porque el texto del
-# DOMINIO móvil de la marca también se dibuja con PIL.)
+# DOMINIO de la marca también se dibuja con PIL.)
 def _fuentes_titulo():
     """Rutas candidatas de una fuente TrueType en negrita (Windows
     y Linux) para dibujar textos con PIL (dominio de la marca)."""
@@ -1442,7 +1445,7 @@ def _preparar_marca(medio, ruta_tmp_dir, log=None):
     return ruta
 
 
-# --------------------------------------- v2.9: logo fijo + dominio móvil
+# --------------------------- v2.11: logo fijo + dominio FIJO por marca
 MARGEN_DOMINIO_V29 = 40      # px de margen del dominio en los bordes
 BANDA_SUB_V29 = 470          # las posiciones de ABAJO del dominio
                              # quedan este tanto más arriba de lo
@@ -1457,10 +1460,11 @@ Y_MARCA_V29 = "H*58/100-h/2"  # el logo (o el @) va FIJO con su
 
 def _dibujar_dominio(web, ruta_tmp_dir):
     """
-    PNG transparente SOLO con el texto del dominio (v2.9):
-    blanco con contorno oscuro, pequeño y legible. Es la pieza
-    que se MUEVE por los bordes del reel cada 3 s (el logo ya
-    NO se mueve: queda fijo).
+    PNG transparente SOLO con el texto del dominio: blanco
+    con contorno oscuro, pequeño y legible. Desde la v2.11 va
+    FIJO en la posición propia del medio (antes, en la v2.9,
+    se movía por los bordes cada 3 s; José pidió quitar ese
+    movimiento). El logo tampoco se mueve: queda fijo.
     """
     from PIL import Image, ImageDraw, ImageFont
     fuente = None
@@ -1489,11 +1493,14 @@ def _dibujar_dominio(web, ruta_tmp_dir):
 
 def _preparar_dominio(medio, ruta_tmp_dir, log=None):
     """
-    DOMINIO MÓVIL (v2.9 — corrección de José): devuelve la ruta
-    del PNG con el dominio del medio, o None. SOLO los medios
-    CON logo y con web tienen dominio móvil; los medios sin
-    logo (su marca es el @ en texto) NO muestran dominio, como
-    pidió José.
+    DOMINIO FIJO POR MARCA (v2.11 — corrección de José):
+    devuelve la ruta del PNG con el dominio del medio, o
+    None. SOLO los medios CON logo y con web muestran
+    dominio; los medios sin logo (su marca es el @ en texto)
+    NO muestran dominio, como pidió José. El dominio va FIJO
+    en la posición propia del medio (posicion_dominio() en
+    marcas.py): cada medio tiene la suya, distinta de la de
+    los demás.
     """
     if not medio or medio == "Sin marca":
         return None
@@ -1512,59 +1519,64 @@ def _preparar_dominio(medio, ruta_tmp_dir, log=None):
         return None
     if log:
         log(f"  Marca: logo FIJO un poco bajo el centro; el "
-            f"dominio «{web}» va SOLO y cambia de lugar cada "
-            "3 s por los bordes (nunca sobre el logo ni sobre "
-            "los subtítulos).")
+            f"dominio «{web}» va FIJO en su lugar propio "
+            f"({marcas_mod.posicion_dominio(medio)}), sin "
+            "moverse (nunca sobre el logo ni sobre los "
+            "subtítulos).")
     return ruta
 
 
-def _filtro_dominio_movil(etiqueta_base, idx, etiqueta_out):
+def _xy_dominio(posicion):
     """
-    Cadena de overlays del DOMINIO solo (v2.9): cada 3 s salta
-    (limpio, sin animación) a la siguiente posición de los
-    BORDES, en un ciclo de 18 s: arriba-izquierda →
-    arriba-derecha → medio-izquierda → medio-derecha →
-    abajo-izquierda → abajo-derecha → vuelve a empezar.
-    Ninguna posición cae en la zona central (donde está el
-    logo fijo: x 335-745, y ~909-1319 con el logo más alto) y
-    las de abajo quedan por encima de la banda de subtítulos.
-    Las posiciones «medio» van al 34 % del alto, por encima
-    del logo, para no rozarlo ni con los dominios más largos.
+    Coordenadas (x, y) de ffmpeg para una posición de dominio
+    (v2.11): las mismas 6 posiciones de borde de siempre.
+    Ninguna cae en la zona central (donde está el logo fijo:
+    x 335-745, y ~909-1319 con el logo más alto) y las de
+    abajo quedan por encima de la banda de subtítulos. Las
+    posiciones «medio» van al 34 % del alto, por encima del
+    logo, para no rozarlo ni con los dominios más largos.
     """
     m = MARGEN_DOMINIO_V29
     y_medio = "H*34/100-h/2"
     y_abajo = "H-h-%d" % (m + BANDA_SUB_V29)
-    posiciones = [
-        ("%d" % m, "%d" % m, "lt(mod(t,18),3)"),
-        ("W-w-%d" % m, "%d" % m, "between(mod(t,18),3,6)"),
-        ("%d" % m, y_medio, "between(mod(t,18),6,9)"),
-        ("W-w-%d" % m, y_medio, "between(mod(t,18),9,12)"),
-        ("%d" % m, y_abajo, "between(mod(t,18),12,15)"),
-        ("W-w-%d" % m, y_abajo, "between(mod(t,18),15,18)"),
-    ]
-    partes = ["[%d:v]format=rgba,split=6"
-              "[dm1][dm2][dm3][dm4][dm5][dm6]" % idx]
-    actual = etiqueta_base
-    for i, (x, y, cond) in enumerate(posiciones):
-        salida = (etiqueta_out if i == len(posiciones) - 1
-                  else "vdm%d" % (i + 1))
-        partes.append("[%s][dm%d]overlay=%s:%s:enable='%s'[%s]"
-                      % (actual, i + 1, x, y, cond, salida))
-        actual = salida
-    return partes
+    coords = {
+        "arriba-izquierda": ("%d" % m, "%d" % m),
+        "arriba-derecha": ("W-w-%d" % m, "%d" % m),
+        "medio-izquierda": ("%d" % m, y_medio),
+        "medio-derecha": ("W-w-%d" % m, y_medio),
+        "abajo-izquierda": ("%d" % m, y_abajo),
+        "abajo-derecha": ("W-w-%d" % m, y_abajo),
+    }
+    return coords.get(posicion, coords["arriba-izquierda"])
+
+
+def _filtro_dominio_fijo(etiqueta_base, idx, etiqueta_out,
+                         posicion):
+    """
+    UN solo overlay del DOMINIO, FIJO en la posición propia
+    del medio durante TODO el reel (v2.11: fuera el ciclo de
+    posiciones cada 3 s de la v2.9 — José pidió el dominio
+    quieto, en un lugar distinto para cada marca).
+    """
+    x, y = _xy_dominio(posicion)
+    return ["[%d:v]format=rgba[dom]" % idx,
+            "[%s][dom]overlay=%s:%s[%s]"
+            % (etiqueta_base, x, y, etiqueta_out)]
 
 
 def _partes_marca(etiqueta_base, idx_marca, idx_dominio,
-                  etiqueta_out):
+                  etiqueta_out, medio=None):
     """
-    MARCA v2.9 completa sobre el video ya compuesto: primero
-    el logo (o el @ en texto) FIJO — centrado en horizontal y
-    un poco MÁS ABAJO del centro (centro vertical al 58 % del
-    alto), al 38 % del ancho y opacidad 0.75 — SIN moverse en
-    todo el reel; después, si el medio tiene dominio
-    (idx_dominio no es None), el dominio SOLO moviéndose por
-    los bordes cada 3 s. Devuelve las partes del filtro que
-    dejan el resultado en [etiqueta_out].
+    MARCA completa sobre el video ya compuesto (v2.11):
+    primero el logo (o el @ en texto) FIJO — centrado en
+    horizontal y un poco MÁS ABAJO del centro (centro
+    vertical al 58 % del alto), al 38 % del ancho y opacidad
+    0.75 — SIN moverse en todo el reel; después, si el medio
+    tiene dominio (idx_dominio no es None), el dominio
+    también FIJO, en la posición propia de ESE medio
+    (posicion_dominio() en marcas.py: cada medio tiene la
+    suya, distinta de la de los demás). Devuelve las partes
+    del filtro que dejan el resultado en [etiqueta_out].
     """
     partes = [
         "[%d:v]scale=%d:-1,format=rgba,"
@@ -1576,8 +1588,11 @@ def _partes_marca(etiqueta_base, idx_marca, idx_dominio,
     if idx_dominio is None:
         partes.append("[vmf]null[%s]" % etiqueta_out)
     else:
-        partes += _filtro_dominio_movil("vmf", idx_dominio,
-                                        etiqueta_out)
+        import marcas as marcas_mod
+        posicion = (marcas_mod.posicion_dominio(medio)
+                    or "arriba-izquierda")
+        partes += _filtro_dominio_fijo("vmf", idx_dominio,
+                                       etiqueta_out, posicion)
     return partes
 
 
@@ -1585,15 +1600,29 @@ def _partes_marca(etiqueta_base, idx_marca, idx_dominio,
 # Pedido de José: los reels por momentos (y los tramos de live)
 # deben salir MÁS ÁGILES: fuera las pausas largas. Se detectan
 # los silencios del audio con el silencedetect de ffmpeg y se
-# recorta de cada pausa lo que pase del respiro, SIN tocar la
-# voz: los subtítulos se re-mapean a los tiempos nuevos con
-# _mapa_tiempos_silencios para que sigan sincronizados.
+# recorta de cada pausa lo que pase de lo conservado, SIN
+# tocar la voz: los subtítulos se re-mapean a los tiempos
+# nuevos con _mapa_tiempos_silencios para que sigan
+# sincronizados.
+# v2.11 (corrección de José: «se corta mucho»): el criterio
+# es ahora MUCHO más suave — SOLO se recortan los silencios
+# MAYORES de 3 s y se reducen a 1 s entero (en la v2.10 se
+# cortaba toda pausa >0,5 s dejándola en 0,15 s).
 # NO se aplica a la ruta de video corto (≤90 s): ese va
 # COMPLETO y original por regla expresa de José (pipeline pasa
 # cortar_silencios=False).
 SILENCIO_UMBRAL_DB = "-38dB"
-SILENCIO_MIN_S = 0.5        # pausa que ya se recorta
-SILENCIO_RESPIRO_S = 0.15   # respiro natural que se deja
+SILENCIO_MIN_S = 3.0        # v2.11: SOLO entran al recorte
+                            # los silencios MAYORES de 3 s
+SILENCIO_DETECT_S = 2.9     # la detección pide 2,9 s (un
+                            # poco por debajo del mínimo)
+                            # para no perder silencios de
+                            # 3-4 s por el redondeo de
+                            # silencedetect; el filtro final
+                            # aplica el >3,0 s exacto
+SILENCIO_RESPIRO_S = 1.0    # v2.11: de cada silencio
+                            # recortado se CONSERVA 1,0 s
+                            # entero de silencio
 SILENCIO_MAX_FRACCION = 0.6  # si el «silencio» pasa del 60 %
                             # de la ventana (¿música?), no se
                             # corta nada: mejor no destrozar
@@ -1618,7 +1647,7 @@ def detectar_silencios(video, inicio, dur, log=None,
     cmd = ["ffmpeg", "-hide_banner", "-ss", "%.3f" % inicio,
            "-t", "%.3f" % dur, "-i", video, "-vn", "-af",
            "silencedetect=noise=%s:d=%.2f" % (SILENCIO_UMBRAL_DB,
-                                              SILENCIO_MIN_S),
+                                              SILENCIO_DETECT_S),
            "-f", "null", "-"]
     try:
         salida = ejecutar(cmd, cancel_event=cancel_event,
@@ -1643,16 +1672,17 @@ def detectar_silencios(video, inicio, dur, log=None,
         silencios.append((abierto, float(dur)))
     return [(max(0.0, s), min(float(dur), e))
             for (s, e) in silencios
-            if e - s >= SILENCIO_MIN_S]
+            if e - s > SILENCIO_MIN_S]
 
 
 def _segmentos_conservados(dur, silencios):
     """
     Tramos que SE QUEDAN [(a, b)] relativos a la ventana tras
-    recortar de cada silencio lo que pase del respiro (de una
-    pausa [s, e] se conserva [s, s+respiro] y se elimina el
-    resto hasta e; si la pausa llega al final, el reel termina
-    en el respiro).
+    recortar de cada silencio lo que pase de lo conservado
+    (de una pausa [s, e] se conserva [s, s+1,0 s] — el
+    segundo entero de la v2.11 — y se elimina el resto hasta
+    e; si la pausa llega al final, el reel termina en ese
+    segundo conservado).
     """
     conservados = []
     cursor = 0.0
@@ -1703,8 +1733,9 @@ def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
     cabezas: la ventana conserva la altura completa) y
     subtítulos quemados. Si `medio` trae marca, la pone encima:
     el logo FIJO un poco bajo el centro — con su dominio
-    moviéndose SOLO por los bordes si el medio tiene logo y
-    web — o su @ en texto fijo en esa misma posición si no
+    también FIJO en la posición propia del medio si tiene
+    logo y web (v2.11) — o su @ en texto fijo en esa misma
+    posición si no
     tiene logo. Desde la v2.10 el flujo multimarca corta el
     máster YA con la marca de su medio quemada (los másters
     son por marca desde la v2.7: la clave de caché incluye el
@@ -1849,15 +1880,16 @@ def cortar_reel(video, ventana, segmentos, ruta_salida, ruta_ass,
         "setparams=range=limited:colorspace=bt709:color_primaries=bt709:"
         "color_trc=bt709[vpre]" % _ruta_para_filtro(ruta_ass))
     # Marca del medio ENCIMA del video ya compuesto (sin tocar el
-    # encuadre). v2.9: logo/@ FIJO un poco bajo el centro; el
-    # DOMINIO (solo medios con logo y web) se mueve solo por los
-    # bordes cada 3 s.
+    # encuadre). Logo/@ FIJO un poco bajo el centro; el DOMINIO
+    # (solo medios con logo y web) también FIJO, en la posición
+    # propia de ese medio (v2.11).
     dir_marca = os.path.dirname(os.path.abspath(ruta_ass))
     ruta_marca = _preparar_marca(medio, dir_marca, log=log)
     ruta_dominio = _preparar_dominio(medio, dir_marca, log=log)
     if ruta_marca:
         idx_dominio = 2 if ruta_dominio else None
-        partes += _partes_marca("vpre", 1, idx_dominio, "v")
+        partes += _partes_marca("vpre", 1, idx_dominio, "v",
+                                medio=medio)
     else:
         partes.append("[vpre]null[v]")
     filtro = ";".join(partes)
@@ -1929,10 +1961,10 @@ def aplicar_marca(video_master, ruta_salida, medio, usar_nvenc=False,
     v2.9 (corrección de José): el LOGO va FIJO, centrado en
     horizontal y un poco MÁS ABAJO del centro (centro vertical
     al 58 % del alto), ~38 % del ancho y opacidad ~0.75, SIN
-    moverse en todo el reel; lo que se mueve es el DOMINIO del
-    medio (texto pequeño), SOLO, cada 3 s por los bordes —
-    nunca sobre el logo ni sobre los subtítulos — y solo en
-    los medios CON logo y web. Si el medio NO tiene logo, su
+    moverse en todo el reel; el DOMINIO del medio (texto
+    pequeño) también va FIJO (v2.11), en la posición propia
+    de ese medio — nunca sobre el logo ni sobre los
+    subtítulos — y solo en los medios CON logo y web. Si el medio NO tiene logo, su
     @ en texto queda fijo en la misma posición que el logo,
     sin dominio. Si el medio es «Sin marca», la versión es una
     copia directa del máster (sin re-encode). Verifica el
@@ -1952,7 +1984,8 @@ def aplicar_marca(video_master, ruta_salida, medio, usar_nvenc=False,
         ruta_dominio = _preparar_dominio(medio, carpeta_tmp,
                                           log=log)
         idx_dominio = 2 if ruta_dominio else None
-        partes = _partes_marca("0:v", 1, idx_dominio, "mpv")
+        partes = _partes_marca("0:v", 1, idx_dominio, "mpv",
+                               medio=medio)
         partes.append(
             "[mpv]format=yuv420p,"
             "setparams=range=limited:colorspace=bt709:"
