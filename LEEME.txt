@@ -1,7 +1,50 @@
 ============================================================
-  KORTEO — versión .exe único (v2.7)
+  KORTEO — versión .exe único (v3.0)
   Lee esto completo antes de usarla. Está en palabras simples.
 ============================================================
+
+NOVEDADES DE LA v3.0 (la IA que elige los cortes y
+escribe los textos)
+-----------------------------------------------------
+* AHORA LOS CORTES LOS ELIGE UNA IA DE VERDAD: una
+  inteligencia artificial que corre EN TU PROPIA PC
+  (sin internet, sin suscripción y sin que tus videos
+  salgan de tu computadora) lee la transcripción
+  COMPLETA del video y elige los momentos POR IDEAS
+  COMPLETAS: cada reel empieza y termina donde empieza
+  y termina la idea, no cortado por el reloj ni a mitad
+  de frase. Además compara todo el video y ordena los
+  momentos de mejor a peor.
+* TEXTOS DE VERDAD, NO LA TRANSCRIPCIÓN: la misma IA
+  escribe para cada reel un TÍTULO que da ganas de
+  verlo, una DESCRIPCIÓN pequeña y los hashtags del
+  tema (el quinto hashtag sigue siendo el de cada
+  medio, como siempre). Ya el título no es una frase
+  copiada de lo que dice el video.
+* LA PRIMERA VEZ DESCARGA SU «CEREBRO» (UNOS 10 GB):
+  la primera vez que la uses, la app baja el motor y
+  el modelo de la IA (unos 10 GB en total) y los deja
+  en la carpeta «IA», junto al Korteo.exe. Tarda según
+  tu internet y es SOLO esa vez: si la descarga se
+  corta (luz, internet), la próxima vez SIGUE donde
+  iba, no empieza de cero. Después la IA trabaja sin
+  internet. No borres la carpeta «IA».
+* TARDA UN POCO MÁS, Y ES NORMAL: pensar el video
+  completo le toma a la IA unos 15 minutos por cada
+  hora de video (lo hace UNA vez por proyecto, no por
+  marca). En el registro verás la línea «Fase IA» con
+  el tiempo que tardó.
+* SI LA IA NO PUEDE, LOS REELS SALEN IGUAL: si la
+  descarga no se ha hecho, si el motor no arranca o
+  si algo falla, el proyecto sigue con el sistema de
+  reglas de siempre y el registro te lo dice. Ningún
+  proyecto se queda sin reels por culpa de la IA.
+* TODO LO DEMÁS SIGUE IGUAL: los rangos de duración
+  con la idea completa, los reels distintos por marca,
+  el video corto (90 s o menos) completo y original
+  SIN pasar por la IA, el encuadre por toma, el logo
+  fijo, el dominio fijo de cada medio, los silencios
+  largos recortados y el manifiesto para tu otra IA.
 
 NOVEDADES DE LA v2.11 (dos ajustes pedidos por José)
 -----------------------------------------------------

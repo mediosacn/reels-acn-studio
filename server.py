@@ -625,7 +625,14 @@ https://www.facebook.com/..."></textarea>
     clips y rango elegidos, y se procesa igual que un link
     (si dura 90 segundos o menos, también va completo).
     En un live, los reels van saliendo cada tramo, sin
-    esperar a que termine.</p>
+    esperar a que termine. Los momentos los elige una IA
+    que corre en tu propia PC (sin internet y sin
+    suscripción): lee la transcripción completa, escoge
+    los fragmentos con la idea completa y escribe el
+    título, la descripción y los hashtags de cada reel.
+    La primera vez descarga su «cerebro» (unos 10 GB) y
+    después trabaja sola; si la IA no puede trabajar, los
+    reels salen con el sistema de reglas de siempre.</p>
     </div>
     <button class="normal" id="btn_cerrar_info"
       type="button">Cerrar</button>

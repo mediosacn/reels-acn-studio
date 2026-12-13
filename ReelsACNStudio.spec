@@ -17,7 +17,11 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [("marcas", "marcas")]
 binaries = [("bin/ffmpeg.exe", "bin"), ("bin/ffprobe.exe", "bin")]
-hiddenimports = []
+# «ia» (v3.0): la IA local de cortes se importa de forma diferida
+# dentro de pipeline; se declara para que nunca falte en el .exe.
+# El modelo y el motor llama.cpp NO van dentro: la app los
+# descarga a la carpeta IA en el primer uso (ver ia.py).
+hiddenimports = ["ia"]
 
 for _pkg in ("faster_whisper", "ctranslate2", "av", "tokenizers",
              "yt_dlp", "cv2", "curl_cffi", "PIL"):

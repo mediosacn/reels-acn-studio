@@ -1012,9 +1012,28 @@ def _generar_reels(video, carpetas, carpeta_tmp, n_clips,
     log(f"  {etiqueta}Duración de cada reel: de {rango[0]} a "
         f"{rango[1]} s, cerrando siempre con la idea completa "
         "(sin cortar frases a la mitad).")
-    pool = clips_mod.detectar_momentos(segmentos, dur_total,
-                                       pool_objetivo, rango[0],
-                                       rango[1], log=log)
+    # IA LOCAL DE CORTES (v3.0): primero intenta la IA que corre
+    # en la propia PC (elige los momentos POR IDEAS COMPLETAS y
+    # escribe el copy de los mejores). Si la IA no está
+    # disponible o falla, devuelve None y se usa el sistema de
+    # reglas de siempre: el proyecto NUNCA se bloquea por la IA.
+    pool = None
+    try:
+        import ia as ia_mod
+        pool = ia_mod.seleccionar_con_ia(
+            segmentos, dur_total, pool_objetivo, rango[0],
+            rango[1], log=log, cancel_event=cancel_event)
+    except Cancelado:
+        raise
+    except Exception as e:  # noqa: BLE001 - respaldo total
+        log(f"  {etiqueta}La IA de cortes no pudo trabajar en "
+            f"este proyecto ({e}); se usan las reglas de "
+            "siempre.")
+        pool = None
+    if not pool:
+        pool = clips_mod.detectar_momentos(segmentos, dur_total,
+                                           pool_objetivo, rango[0],
+                                           rango[1], log=log)
     if not pool:
         log(f"  {etiqueta}Sin momentos cortables en este video/tramo.")
         return 0
@@ -1101,7 +1120,8 @@ def _generar_reels(video, carpetas, carpeta_tmp, n_clips,
                     carpeta_proyecto,
                     len(resultados_por_medio[medio]) + 1)
                 datos = textos_mod.generar_textos(
-                    momento["texto"], "", numero, medio=medio)
+                    momento["texto"], "", numero, medio=medio,
+                    copy_ia=momento.get("copy"))
                 shutil.copy2(ruta_master, ruta_reel)
                 resultados_por_medio[medio].append({
                     "numero": numero,

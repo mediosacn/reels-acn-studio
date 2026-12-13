@@ -68,16 +68,22 @@ def _titulo_desde_frase(frase):
     return frase
 
 
-def generar_textos(texto_clip, nombre_proyecto="", indice=1, medio=None):
+def generar_textos(texto_clip, nombre_proyecto="", indice=1, medio=None,
+                   copy_ia=None):
     """
     Devuelve dict con titulo, descripcion y hashtags (lista) para un reel.
     texto_clip: transcripción del corte. nombre_proyecto: respaldo si no hay texto.
     medio: si el proyecto lleva marca de un medio, la descripción lo
     nombra y su hashtag propio cierra la lista como QUINTO hashtag
     (regla de José: 5 hashtags, el quinto es el del propio medio).
+    copy_ia (v3.0): copy escrito por la IA local para ESTE momento
+    ({titulo, descripcion, hashtags≤4}); lo que venga se usa tal
+    cual y lo que falte se genera por reglas como siempre. El 5º
+    hashtag sigue siendo el del medio, lo ponga quien lo ponga.
     """
     frases = _frases(texto_clip)
     claves = palabras_clave(texto_clip)
+    copy_ia = copy_ia or {}
 
     # --- Título: la frase más «fuerte» (con !, ? o palabra clave repetida) ---
     frase_titulo = ""
@@ -98,6 +104,8 @@ def generar_textos(texto_clip, nombre_proyecto="", indice=1, medio=None):
     if not titulo:
         base = (nombre_proyecto or "Momento destacado").replace("-", " ").strip()
         titulo = f"{base} — Parte {indice}"
+    if copy_ia.get("titulo"):
+        titulo = _limpiar(copy_ia["titulo"])
 
     # --- Descripción: primeras frases + llamada a la acción ---
     cuerpo = " ".join(frases[:2]) if frases else ""
@@ -110,6 +118,10 @@ def generar_textos(texto_clip, nombre_proyecto="", indice=1, medio=None):
         "👉 Mira el video completo en el enlace original.\n"
         "Síguenos para más contenido como este. 🔔"
     )
+    if copy_ia.get("descripcion"):
+        # La descripción de la IA ya trae su propia llamada a ver
+        # el video completo: se usa como cuerpo, sin la plantilla.
+        descripcion = _limpiar(copy_ia["descripcion"])
 
     # --- Hashtags: palabras clave + generales de alcance ---
     tags_clave = []
@@ -120,6 +132,18 @@ def generar_textos(texto_clip, nombre_proyecto="", indice=1, medio=None):
             tags_clave.append(tag)
         if len(tags_clave) >= 5:
             break
+    if copy_ia.get("hashtags"):
+        # Los hashtags de la IA (del tema) van primero; las
+        # palabras clave de reglas solo rellenan si faltan.
+        tags_ia = []
+        for t in copy_ia["hashtags"]:
+            t = re.sub(r"\s+", "", str(t).strip())
+            if t and not t.startswith("#"):
+                t = "#" + t
+            if len(t) > 2 and t not in tags_ia:
+                tags_ia.append(t)
+        tags_clave = (tags_ia + [t for t in tags_clave
+                                 if t not in tags_ia])[:5]
 
     # --- Marca del medio: nombre en la descripción y su hashtag como
     #     QUINTO hashtag (exactamente 5 en total) ---
@@ -144,6 +168,10 @@ def generar_textos(texto_clip, nombre_proyecto="", indice=1, medio=None):
         "hashtags": hashtags,
         "palabras_clave": claves,
         "medio": medio if hashtag_medio else None,
+        # v3.0: de dónde salió el copy de este reel (auditoría).
+        "fuente_copy": "ia" if (copy_ia.get("titulo")
+                                or copy_ia.get("descripcion")) \
+            else "reglas",
     }
 
 
